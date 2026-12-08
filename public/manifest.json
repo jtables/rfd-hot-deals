@@ -1,0 +1,24 @@
+{
+  "name": "RFD Hot Deals",
+  "short_name": "RFD Deals",
+  "description": "Fast, clean iOS reader for RedFlagDeals Hot Deals forums.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1115",
+  "theme_color": "#d9232e",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

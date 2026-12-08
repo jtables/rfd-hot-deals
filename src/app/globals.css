@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --rfd-red: #d9232e;
+  --rfd-red-dark: #b71c25;
+}
+
+html,
+body {
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Styling for sanitized RFD post HTML */
+.rfd-post-body a {
+  color: #d9232e;
+  text-decoration: underline;
+  word-break: break-word;
+}
+
+.dark .rfd-post-body a {
+  color: #f87171;
+}
+
+.rfd-post-body blockquote {
+  border-left: 3px solid #d1d5db;
+  padding-left: 0.75rem;
+  margin: 0.5rem 0;
+  color: #6b7280;
+  font-size: 0.875rem;
+}
+
+.dark .rfd-post-body blockquote {
+  border-left-color: #374151;
+  color: #9ca3af;
+}
+
+.rfd-post-body img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.rfd-post-body ul,
+.rfd-post-body ol {
+  padding-left: 1.25rem;
+  margin: 0.4rem 0;
+}
+
+.rfd-post-body ul {
+  list-style-type: disc;
+}
+
+.rfd-post-body ol {
+  list-style-type: decimal;
+}
+
+/* Hide scrollbars on horizontal filter strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
