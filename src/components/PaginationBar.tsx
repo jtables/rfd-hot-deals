@@ -15,6 +15,7 @@ interface PaginationBarProps {
   hasMore: boolean;
   loading?: boolean;
   onPageChange: (page: number) => void;
+  position?: "top" | "bottom";
   sticky?: boolean;
 }
 
@@ -24,7 +25,8 @@ export function PaginationBar({
   hasMore,
   loading = false,
   onPageChange,
-  sticky = true,
+  position = "top",
+  sticky = false,
 }: PaginationBarProps) {
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpValue, setJumpValue] = useState("");
@@ -77,10 +79,12 @@ export function PaginationBar({
       <nav
         aria-label="Pagination"
         className={`${
-          sticky ? "sticky bottom-0 z-20" : ""
-        } safe-bottom bg-white/95 dark:bg-[#1a1a1d]/95 backdrop-blur-sm border-t border-zinc-200 dark:border-zinc-800`}
+          sticky ? (position === "top" ? "sticky top-0 z-20" : "sticky bottom-0 z-20") : ""
+        } ${
+          position === "bottom" ? "safe-bottom border-t" : "border-b"
+        } bg-white dark:bg-[#1a1a1d] border-zinc-200 dark:border-zinc-800 shrink-0`}
       >
-        <div className="max-w-2xl mx-auto h-12 px-2 flex items-center justify-between gap-1">
+        <div className="max-w-2xl mx-auto h-11 px-2 flex items-center justify-between gap-1">
           {/* First + Prev */}
           <div className="flex items-center gap-0.5">
             <button

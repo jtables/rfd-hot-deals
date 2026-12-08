@@ -331,6 +331,18 @@ export default function HotDealsPage() {
             <div className="h-full w-1/3 bg-white animate-pulse" />
           </div>
         )}
+
+        {/* Top pagination bar right under the red header */}
+        {!error && (
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            hasMore={hasMore}
+            loading={loading}
+            onPageChange={handlePageChange}
+            position="top"
+          />
+        )}
       </header>
 
       {/* Active search/filter indicator bar (only shown when filtered) */}
@@ -423,17 +435,6 @@ export default function HotDealsPage() {
           </div>
         )}
       </main>
-
-      {/* Pinned bottom pagination bar with Jump to Page */}
-      {!error && (
-        <PaginationBar
-          page={page}
-          totalPages={totalPages}
-          hasMore={hasMore}
-          loading={loading}
-          onPageChange={handlePageChange}
-        />
-      )}
 
       {/* Left Slide-Out Navigation Drawer (classic hamburger menu) */}
       {drawerOpen && (

@@ -100,8 +100,18 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
         </div>
       </header>
 
+      {/* Top pagination bar for jumping to any reply page */}
+      <PaginationBar
+        page={page}
+        totalPages={totalPages}
+        hasMore={page < totalPages}
+        loading={loading}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        position="top"
+      />
+
       {/* Scrollable thread content */}
-      <main ref={scrollRef} className="flex-1 overflow-y-auto">
+      <main ref={scrollRef} className="flex-1 overflow-y-auto safe-bottom">
         <div className="max-w-2xl mx-auto pb-4">
           {/* Deal header summary */}
           <div className="bg-white dark:bg-[#1a1a1d] p-4 border-b border-zinc-200 dark:border-zinc-800">
@@ -235,16 +245,6 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
           )}
         </div>
       </main>
-
-      {/* Pinned bottom page jumper for replies */}
-      <PaginationBar
-        page={page}
-        totalPages={totalPages}
-        hasMore={page < totalPages}
-        loading={loading}
-        onPageChange={(nextPage) => setPage(nextPage)}
-        sticky={false}
-      />
     </div>
   );
 }
