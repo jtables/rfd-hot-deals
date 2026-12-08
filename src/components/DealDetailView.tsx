@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DealDetailResponse, DealItem, DealPost } from "@/lib/rfd";
 import { formatRelativeTime } from "@/lib/format";
+import { PaginationBar } from "@/components/PaginationBar";
 import {
   ChevronLeft,
   ExternalLink,
@@ -23,17 +24,19 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setPage(1);
+  }, [deal.id]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setPosts([]);
-    setPage(1);
 
-    fetch(`/api/deals/${deal.id}?page=1`)
+    fetch(`/api/deals/${deal.id}?page=${page}`)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json() as Promise<DealDetailResponse>;
@@ -41,8 +44,8 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
       .then((data) => {
         if (cancelled) return;
         setPosts(data.posts);
-        setPage(data.page);
-        setTotalPages(data.totalPages);
+        setTotalPages(Math.max(1, data.totalPages));
+        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -55,25 +58,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [deal.id]);
-
-  async function loadNextPage() {
-    if (loadingMore || page >= totalPages) return;
-    setLoadingMore(true);
-    try {
-      const next = page + 1;
-      const res = await fetch(`/api/deals/${deal.id}?page=${next}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as DealDetailResponse;
-      setPosts((prev) => [...prev, ...data.posts]);
-      setPage(data.page);
-      setTotalPages(data.totalPages);
-    } catch {
-      // Keep already-loaded posts visible
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+  }, [deal.id, page]);
 
   const scoreLabel = deal.score > 0 ? `+${deal.score}` : String(deal.score);
   const scoreBadgeClass =
@@ -84,7 +69,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
       : "bg-white/20 text-white";
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-100 dark:bg-zinc-950 flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-zinc-100 dark:bg-[#141416] flex flex-col overflow-hidden">
       {/* iOS-style sticky navigation bar */}
       <header className="safe-top bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-sm shrink-0">
         <div className="h-12 px-2 flex items-center justify-between gap-2 max-w-2xl mx-auto">
@@ -97,7 +82,9 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
             Deals
           </button>
 
-          <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${scoreBadgeClass}`}>
+          <span
+            className={`px-2 py-0.5 rounded-full text-xs font-bold ${scoreBadgeClass}`}
+          >
             {scoreLabel}
           </span>
 
@@ -114,13 +101,13 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
       </header>
 
       {/* Scrollable thread content */}
-      <main className="flex-1 overflow-y-auto safe-bottom">
-        <div className="max-w-2xl mx-auto pb-10">
+      <main ref={scrollRef} className="flex-1 overflow-y-auto">
+        <div className="max-w-2xl mx-auto pb-4">
           {/* Deal header summary */}
-          <div className="bg-white dark:bg-zinc-900 p-4 border-b border-zinc-200 dark:border-zinc-800">
+          <div className="bg-white dark:bg-[#1a1a1d] p-4 border-b border-zinc-200 dark:border-zinc-800">
             <div className="flex flex-wrap items-center gap-1.5 mb-2">
               {deal.dealer && (
-                <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-600/10 text-red-700 dark:bg-red-500/15 dark:text-red-400">
+                <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-600/10 text-[#d32f2f] dark:bg-red-500/15 dark:text-red-400">
                   {deal.dealer}
                 </span>
               )}
@@ -149,7 +136,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
               </span>
               <span className="inline-flex items-center gap-1">
                 <MessageSquare className="w-3.5 h-3.5" />
-                {deal.totalReplies} replies
+                {deal.totalReplies.toLocaleString()} replies
               </span>
               <span>Posted {formatRelativeTime(deal.postTime)} ago</span>
             </div>
@@ -159,7 +146,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
                 href={deal.dealUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-3.5 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#d9232e] active:bg-[#b71c25] text-white font-semibold text-sm shadow-sm"
+                className="mt-3.5 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#d32f2f] active:bg-[#b71c1c] text-white font-semibold text-sm shadow-sm"
               >
                 <ShoppingBag className="w-4 h-4" />
                 Go to Deal
@@ -170,8 +157,8 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
           {/* Posts list */}
           {loading ? (
             <div className="py-16 flex flex-col items-center gap-2 text-zinc-500">
-              <Loader2 className="w-6 h-6 animate-spin text-red-600" />
-              <span className="text-sm">Loading thread...</span>
+              <Loader2 className="w-6 h-6 animate-spin text-[#d32f2f]" />
+              <span className="text-sm">Loading page {page}...</span>
             </div>
           ) : error ? (
             <div className="p-6 text-center">
@@ -193,15 +180,15 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
               {posts.map((post, idx) => (
                 <article
                   key={post.id}
-                  className="bg-white dark:bg-zinc-900 px-4 py-3.5"
+                  className="bg-white dark:bg-[#1a1a1d] px-4 py-3.5"
                 >
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate">
                         {post.authorName}
                       </span>
-                      {idx === 0 && post.number === 1 && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-600/10 text-red-600 dark:text-red-400">
+                      {page === 1 && idx === 0 && post.number === 1 && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-600/10 text-[#d32f2f] dark:text-red-400">
                           OP
                         </span>
                       )}
@@ -213,8 +200,8 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
                     </div>
                   </div>
 
-                  {/* Cover image on OP if no inline image */}
-                  {idx === 0 && post.number === 1 && deal.coverImage && (
+                  {/* Cover image on OP */}
+                  {page === 1 && idx === 0 && post.number === 1 && deal.coverImage && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={deal.coverImage}
@@ -228,7 +215,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
                     dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
                   />
 
-                  {post.attachments.length > 0 && idx > 0 && (
+                  {post.attachments.length > 0 && !(page === 1 && idx === 0) && (
                     <div className="mt-2.5 flex flex-wrap gap-2">
                       {post.attachments.map((url, i) => (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -246,23 +233,18 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
               ))}
             </div>
           )}
-
-          {/* Load more replies */}
-          {!loading && page < totalPages && (
-            <div className="p-4 flex justify-center">
-              <button
-                type="button"
-                onClick={loadNextPage}
-                disabled={loadingMore}
-                className="px-5 py-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm font-semibold text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800 inline-flex items-center gap-2"
-              >
-                {loadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
-                Load More Replies (Page {page + 1} of {totalPages})
-              </button>
-            </div>
-          )}
         </div>
       </main>
+
+      {/* Pinned bottom page jumper for replies */}
+      <PaginationBar
+        page={page}
+        totalPages={totalPages}
+        hasMore={page < totalPages}
+        loading={loading}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        sticky={false}
+      />
     </div>
   );
 }

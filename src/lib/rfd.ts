@@ -74,6 +74,7 @@ export interface DealPost {
 export interface DealsResponse {
   deals: DealItem[];
   page: number;
+  totalPages: number | null;
   hasMore: boolean;
   sort: SortOption;
   categoryId: number;
@@ -254,6 +255,7 @@ export async function getHotDeals(options: {
   const needsAggregation = sort !== "newest" || query.length > 0;
   let deals: DealItem[] = [];
   let hasMore = true;
+  let totalPages: number | null = null;
 
   if (!needsAggregation) {
     const raw = await fetchRfdPage(page, 20, categoryId);
@@ -262,6 +264,7 @@ export async function getHotDeals(options: {
       deals = deals.filter((d) => !d.isSticky);
     }
     hasMore = (raw.topics?.length || 0) >= 20;
+    totalPages = null;
   } else {
     // Fetch multiple recent pages in parallel so Hot / Most Votes / Search
     // have a rich pool of up to 120 recent deals to rank or filter cleanly.
@@ -307,6 +310,7 @@ export async function getHotDeals(options: {
     }
 
     const pageSize = 25;
+    totalPages = Math.max(1, Math.ceil(deals.length / pageSize));
     const start = (page - 1) * pageSize;
     const sliced = deals.slice(start, start + pageSize);
     hasMore = start + pageSize < deals.length;
@@ -316,6 +320,7 @@ export async function getHotDeals(options: {
   return {
     deals,
     page,
+    totalPages,
     hasMore,
     sort,
     categoryId,
