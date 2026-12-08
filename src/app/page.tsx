@@ -332,6 +332,17 @@ export default function HotDealsPage() {
               <div className="flex items-center relative">
                 <button
                   type="button"
+                  onClick={() => fetchDeals(page, "refresh")}
+                  className="p-2.5 rounded-full active:bg-white/15"
+                  aria-label="Refresh deals"
+                >
+                  <RefreshCw
+                    className={`w-5 h-5 ${refreshing ? "animate-spin" : ""}`}
+                  />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setSearchOpen(true)}
                   className="p-2.5 rounded-full active:bg-white/15"
                   aria-label="Search deals"
@@ -368,22 +379,6 @@ export default function HotDealsPage() {
                       onClick={() => setMenuOpen(false)}
                     />
                     <div className="absolute right-1 top-12 z-50 w-52 rounded-lg bg-white dark:bg-[#222226] text-zinc-800 dark:text-zinc-100 shadow-xl border border-zinc-200/80 dark:border-zinc-700/80 py-1 overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          fetchDeals(page, "refresh");
-                        }}
-                        className="w-full px-4 py-2.5 text-left text-sm flex items-center gap-3 active:bg-zinc-100 dark:active:bg-zinc-800"
-                      >
-                        <RefreshCw
-                          className={`w-4 h-4 text-zinc-500 ${
-                            refreshing ? "animate-spin" : ""
-                          }`}
-                        />
-                        Refresh
-                      </button>
-
                       <button
                         type="button"
                         onClick={() => {
