@@ -55,11 +55,20 @@ export default function HotDealsPage() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const feedTouchRef = useRef<{
+    active: boolean;
     startX: number;
     startY: number;
+    lastDx: number;
     startTime: number;
     locked: "none" | "horizontal" | "vertical";
-  }>({ startX: 0, startY: 0, startTime: 0, locked: "none" });
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    lastDx: 0,
+    startTime: 0,
+    locked: "none",
+  });
 
   // Initialize theme and read history from localStorage
   useEffect(() => {
@@ -173,53 +182,81 @@ export default function HotDealsPage() {
   }
 
   // Swipe left on the main feed to jump back forward into the last viewed thread
-  function handleFeedTouchStart(e: React.TouchEvent) {
+  function startFeedSwipe(clientX: number, clientY: number) {
     if (!lastViewedDeal || selectedDeal || drawerOpen || filterSheetOpen) return;
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
     feedTouchRef.current = {
-      startX: t.clientX,
-      startY: t.clientY,
+      active: true,
+      startX: clientX,
+      startY: clientY,
+      lastDx: 0,
       startTime: Date.now(),
       locked: "none",
     };
   }
 
-  function handleFeedTouchMove(e: React.TouchEvent) {
-    if (!lastViewedDeal || selectedDeal) return;
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - feedTouchRef.current.startX;
-    const dy = t.clientY - feedTouchRef.current.startY;
+  function moveFeedSwipe(clientX: number, clientY: number) {
+    const state = feedTouchRef.current;
+    if (!state.active || !lastViewedDeal || selectedDeal) return;
+    const dx = clientX - state.startX;
+    const dy = clientY - state.startY;
 
-    if (feedTouchRef.current.locked === "none") {
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        feedTouchRef.current.locked = "horizontal";
+    if (state.locked === "none") {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+        state.locked = "horizontal";
       } else {
-        feedTouchRef.current.locked = "vertical";
+        state.locked = "vertical";
         return;
       }
     }
 
-    if (feedTouchRef.current.locked === "horizontal") {
-      setForwardDrag(Math.min(120, Math.max(0, -dx)));
+    if (state.locked === "horizontal") {
+      const clamped = Math.min(120, Math.max(0, -dx));
+      state.lastDx = clamped;
+      setForwardDrag(clamped);
     }
   }
 
-  function handleFeedTouchEnd() {
-    if (feedTouchRef.current.locked !== "horizontal") return;
-    const elapsed = Math.max(1, Date.now() - feedTouchRef.current.startTime);
-    const velocity = forwardDrag / elapsed;
-    const shouldOpen =
-      lastViewedDeal && (forwardDrag > 80 || (velocity > 0.45 && forwardDrag > 35));
+  function endFeedSwipe() {
+    const state = feedTouchRef.current;
+    if (!state.active) return;
+    const wasHorizontal = state.locked === "horizontal";
+    const finalDx = state.lastDx;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = finalDx / elapsed;
 
-    feedTouchRef.current.locked = "none";
+    state.active = false;
+    state.locked = "none";
+    state.lastDx = 0;
     setForwardDrag(0);
 
-    if (shouldOpen && lastViewedDeal) {
+    if (
+      wasHorizontal &&
+      lastViewedDeal &&
+      (finalDx > 60 || (velocity > 0.3 && finalDx > 25))
+    ) {
       setSelectedDeal(lastViewedDeal);
     }
+  }
+
+  function handleFeedTouchStart(e: React.TouchEvent) {
+    if (e.touches.length !== 1) return;
+    startFeedSwipe(e.touches[0].clientX, e.touches[0].clientY);
+  }
+
+  function handleFeedTouchMove(e: React.TouchEvent) {
+    if (e.touches.length !== 1) return;
+    moveFeedSwipe(e.touches[0].clientX, e.touches[0].clientY);
+  }
+
+  function handleFeedMouseDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    startFeedSwipe(e.clientX, e.clientY);
+  }
+
+  function handleFeedMouseMove(e: React.MouseEvent) {
+    if (!feedTouchRef.current.active) return;
+    moveFeedSwipe(e.clientX, e.clientY);
   }
 
   function closeSearch() {
@@ -446,9 +483,13 @@ export default function HotDealsPage() {
       <main
         onTouchStart={handleFeedTouchStart}
         onTouchMove={handleFeedTouchMove}
-        onTouchEnd={handleFeedTouchEnd}
-        onTouchCancel={handleFeedTouchEnd}
-        className="flex-1 max-w-2xl w-full mx-auto safe-bottom relative"
+        onTouchEnd={endFeedSwipe}
+        onTouchCancel={endFeedSwipe}
+        onMouseDown={handleFeedMouseDown}
+        onMouseMove={handleFeedMouseMove}
+        onMouseUp={endFeedSwipe}
+        onMouseLeave={endFeedSwipe}
+        className="flex-1 max-w-2xl w-full mx-auto safe-bottom relative touch-pan-y select-none"
       >
         {/* Subtle right-edge pill while swiping left to reopen last thread */}
         {forwardDrag > 16 && lastViewedDeal && (

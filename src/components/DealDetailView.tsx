@@ -31,11 +31,20 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
 
   const scrollRef = useRef<HTMLElement | null>(null);
   const touchRef = useRef<{
+    active: boolean;
     startX: number;
     startY: number;
+    lastDx: number;
     startTime: number;
     locked: "none" | "horizontal" | "vertical";
-  }>({ startX: 0, startY: 0, startTime: 0, locked: "none" });
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    lastDx: 0,
+    startTime: 0,
+    locked: "none",
+  });
 
   useEffect(() => {
     setPage(1);
@@ -70,56 +79,85 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
     };
   }, [deal.id, page]);
 
-  function handleTouchStart(e: React.TouchEvent) {
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
+  function startSwipe(clientX: number, clientY: number) {
     touchRef.current = {
-      startX: t.clientX,
-      startY: t.clientY,
+      active: true,
+      startX: clientX,
+      startY: clientY,
+      lastDx: 0,
       startTime: Date.now(),
       locked: "none",
     };
   }
 
-  function handleTouchMove(e: React.TouchEvent) {
-    if (e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - touchRef.current.startX;
-    const dy = t.clientY - touchRef.current.startY;
+  function moveSwipe(clientX: number, clientY: number) {
+    const state = touchRef.current;
+    if (!state.active) return;
+    const dx = clientX - state.startX;
+    const dy = clientY - state.startY;
 
-    if (touchRef.current.locked === "none") {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-        touchRef.current.locked = "horizontal";
+    if (state.locked === "none") {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+        state.locked = "horizontal";
         setIsDragging(true);
       } else {
-        touchRef.current.locked = "vertical";
+        state.locked = "vertical";
         return;
       }
     }
 
-    if (touchRef.current.locked === "horizontal") {
-      setDragX(Math.max(0, dx));
+    if (state.locked === "horizontal") {
+      const clamped = Math.max(0, dx);
+      state.lastDx = clamped;
+      setDragX(clamped);
     }
   }
 
-  function handleTouchEnd() {
-    if (touchRef.current.locked !== "horizontal") return;
-    const elapsed = Math.max(1, Date.now() - touchRef.current.startTime);
-    const velocity = dragX / elapsed; // px per ms
+  function endSwipe() {
+    const state = touchRef.current;
+    if (!state.active) return;
+    const wasHorizontal = state.locked === "horizontal";
+    const finalDx = state.lastDx;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = finalDx / elapsed; // px per ms
 
+    state.active = false;
+    state.locked = "none";
+    state.lastDx = 0;
     setIsDragging(false);
-    touchRef.current.locked = "none";
 
-    if (dragX > 95 || (velocity > 0.45 && dragX > 40)) {
+    if (!wasHorizontal) return;
+
+    if (finalDx > 65 || (velocity > 0.3 && finalDx > 25)) {
       setIsClosing(true);
       setDragX(window.innerWidth);
       setTimeout(() => {
         onClose();
-      }, 190);
+      }, 180);
     } else {
       setDragX(0);
     }
+  }
+
+  function handleTouchStart(e: React.TouchEvent) {
+    if (e.touches.length !== 1) return;
+    startSwipe(e.touches[0].clientX, e.touches[0].clientY);
+  }
+
+  function handleTouchMove(e: React.TouchEvent) {
+    if (e.touches.length !== 1) return;
+    moveSwipe(e.touches[0].clientX, e.touches[0].clientY);
+  }
+
+  function handleMouseDown(e: React.MouseEvent) {
+    if (e.button !== 0) return;
+    startSwipe(e.clientX, e.clientY);
+  }
+
+  function handleMouseMove(e: React.MouseEvent) {
+    if (!touchRef.current.active) return;
+    moveSwipe(e.clientX, e.clientY);
   }
 
   const scoreLabel = deal.score > 0 ? `+${deal.score}` : String(deal.score);
@@ -143,17 +181,21 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
       <div
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        onTouchEnd={endSwipe}
+        onTouchCancel={endSwipe}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={endSwipe}
+        onMouseLeave={endSwipe}
         style={{
           transform: `translateX(${dragX}px)`,
           transition: isDragging
             ? "none"
             : isClosing
-            ? "transform 190ms cubic-bezier(0.32, 0.72, 0, 1)"
+            ? "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)"
             : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
-        className="relative h-full w-full bg-zinc-100 dark:bg-[#141416] flex flex-col overflow-hidden shadow-2xl"
+        className="relative h-full w-full bg-zinc-100 dark:bg-[#141416] flex flex-col overflow-hidden shadow-2xl touch-pan-y select-none"
       >
         {/* iOS-style sticky navigation bar */}
         <header className="safe-top bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-sm shrink-0">
