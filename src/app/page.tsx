@@ -45,6 +45,8 @@ export default function HotDealsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedDeal, setSelectedDeal] = useState<DealItem | null>(null);
+  const [lastViewedDeal, setLastViewedDeal] = useState<DealItem | null>(null);
+  const [forwardDrag, setForwardDrag] = useState(0);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -52,6 +54,12 @@ export default function HotDealsPage() {
   const [darkMode, setDarkMode] = useState<boolean>(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const feedTouchRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    locked: "none" | "horizontal" | "vertical";
+  }>({ startX: 0, startY: 0, startTime: 0, locked: "none" });
 
   // Initialize theme and read history from localStorage
   useEffect(() => {
@@ -150,6 +158,7 @@ export default function HotDealsPage() {
 
   function handleSelectDeal(deal: DealItem) {
     setSelectedDeal(deal);
+    setLastViewedDeal(deal);
     setReadIds((prev) => {
       const next = new Set(prev);
       next.add(deal.id);
@@ -161,6 +170,56 @@ export default function HotDealsPage() {
       }
       return next;
     });
+  }
+
+  // Swipe left on the main feed to jump back forward into the last viewed thread
+  function handleFeedTouchStart(e: React.TouchEvent) {
+    if (!lastViewedDeal || selectedDeal || drawerOpen || filterSheetOpen) return;
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    feedTouchRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: Date.now(),
+      locked: "none",
+    };
+  }
+
+  function handleFeedTouchMove(e: React.TouchEvent) {
+    if (!lastViewedDeal || selectedDeal) return;
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - feedTouchRef.current.startX;
+    const dy = t.clientY - feedTouchRef.current.startY;
+
+    if (feedTouchRef.current.locked === "none") {
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        feedTouchRef.current.locked = "horizontal";
+      } else {
+        feedTouchRef.current.locked = "vertical";
+        return;
+      }
+    }
+
+    if (feedTouchRef.current.locked === "horizontal") {
+      setForwardDrag(Math.min(120, Math.max(0, -dx)));
+    }
+  }
+
+  function handleFeedTouchEnd() {
+    if (feedTouchRef.current.locked !== "horizontal") return;
+    const elapsed = Math.max(1, Date.now() - feedTouchRef.current.startTime);
+    const velocity = forwardDrag / elapsed;
+    const shouldOpen =
+      lastViewedDeal && (forwardDrag > 80 || (velocity > 0.45 && forwardDrag > 35));
+
+    feedTouchRef.current.locked = "none";
+    setForwardDrag(0);
+
+    if (shouldOpen && lastViewedDeal) {
+      setSelectedDeal(lastViewedDeal);
+    }
   }
 
   function closeSearch() {
@@ -384,7 +443,22 @@ export default function HotDealsPage() {
       )}
 
       {/* Main Deals List */}
-      <main className="flex-1 max-w-2xl w-full mx-auto safe-bottom">
+      <main
+        onTouchStart={handleFeedTouchStart}
+        onTouchMove={handleFeedTouchMove}
+        onTouchEnd={handleFeedTouchEnd}
+        onTouchCancel={handleFeedTouchEnd}
+        className="flex-1 max-w-2xl w-full mx-auto safe-bottom relative"
+      >
+        {/* Subtle right-edge pill while swiping left to reopen last thread */}
+        {forwardDrag > 16 && lastViewedDeal && (
+          <div
+            className="fixed right-3 top-1/2 -translate-y-1/2 z-40 pointer-events-none px-3 py-2 rounded-full bg-[#d32f2f] text-white text-xs font-semibold shadow-lg transition-opacity"
+            style={{ opacity: Math.min(1, forwardDrag / 70) }}
+          >
+            Reopen thread →
+          </div>
+        )}
         {loading ? (
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
             {Array.from({ length: 10 }).map((_, i) => (
