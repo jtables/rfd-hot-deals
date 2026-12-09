@@ -351,7 +351,7 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
                       )}
 
                     <div
-                      className="rfd-post-body text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-200 break-words"
+                      className="rfd-post-body text-sm leading-relaxed text-zinc-800 dark:text-zinc-200 break-words"
                       dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
                     />
 

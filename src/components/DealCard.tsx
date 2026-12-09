@@ -39,7 +39,7 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
       {/* Row 1: Bold retailer name + right-aligned relative time */}
       <div className="flex items-baseline justify-between gap-2">
         <span
-          className={`text-[14px] font-semibold truncate ${
+          className={`text-sm font-semibold truncate ${
             isRead
               ? "text-zinc-500 dark:text-zinc-400"
               : "text-zinc-900 dark:text-zinc-100"
@@ -47,19 +47,19 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
         >
           {dealerLabel}
           {deal.isSticky && (
-            <span className="ml-1.5 text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+            <span className="ml-1.5 text-[0.65rem] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
               Sticky
             </span>
           )}
         </span>
-        <span className="text-[12px] text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
+        <span className="text-xs text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
           {formatRelativeTime(deal.postTime)}
         </span>
       </div>
 
       {/* Row 2: Deal title */}
       <h2
-        className={`mt-0.5 text-[14.5px] leading-[1.35] font-normal line-clamp-3 ${
+        className={`mt-0.5 text-[0.91rem] leading-[1.35] font-normal line-clamp-3 ${
           isRead
             ? "text-zinc-500 dark:text-zinc-400"
             : "text-zinc-800 dark:text-zinc-200"
@@ -69,9 +69,9 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
       </h2>
 
       {/* Row 3: Compact score pill + replies count */}
-      <div className="mt-2 flex items-center gap-2.5 text-[12px]">
+      <div className="mt-2 flex items-center gap-2.5 text-xs">
         <span
-          className={`inline-flex items-center justify-center min-w-[34px] px-1.5 py-[1px] rounded-[3px] text-[11px] font-semibold tabular-nums ${scoreClass}`}
+          className={`inline-flex items-center justify-center min-w-[34px] px-1.5 py-[1px] rounded-[3px] text-[0.7rem] font-semibold tabular-nums ${scoreClass}`}
         >
           {scoreLabel}
         </span>

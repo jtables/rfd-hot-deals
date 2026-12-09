@@ -29,6 +29,23 @@ const SORT_LABELS: Record<SortOption, string> = {
 
 const READ_STORAGE_KEY = "rfd_read_deal_ids";
 const THEME_STORAGE_KEY = "rfd_theme";
+const FONT_SIZE_STORAGE_KEY = "rfd_font_size";
+
+type FontSizeOption = "sm" | "md" | "lg" | "xl";
+
+const FONT_SIZE_PX: Record<FontSizeOption, number> = {
+  sm: 14,
+  md: 16,
+  lg: 18,
+  xl: 20,
+};
+
+const FONT_SIZE_LABELS: Array<{ id: FontSizeOption; label: string }> = [
+  { id: "sm", label: "S" },
+  { id: "md", label: "M" },
+  { id: "lg", label: "L" },
+  { id: "xl", label: "XL" },
+];
 
 export default function HotDealsPage() {
   const [deals, setDeals] = useState<DealItem[]>([]);
@@ -52,6 +69,7 @@ export default function HotDealsPage() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [readIds, setReadIds] = useState<Set<number>>(new Set());
   const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [fontSize, setFontSize] = useState<FontSizeOption>("md");
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const feedTouchRef = useRef<{
@@ -86,10 +104,28 @@ export default function HotDealsPage() {
         const parsed = JSON.parse(savedRead) as number[];
         setReadIds(new Set(parsed));
       }
+
+      const savedFont = localStorage.getItem(
+        FONT_SIZE_STORAGE_KEY
+      ) as FontSizeOption | null;
+      if (savedFont && savedFont in FONT_SIZE_PX) {
+        setFontSize(savedFont);
+        document.documentElement.style.fontSize = `${FONT_SIZE_PX[savedFont]}px`;
+      }
     } catch {
       // Ignore storage errors
     }
   }, []);
+
+  function changeFontSize(next: FontSizeOption) {
+    setFontSize(next);
+    document.documentElement.style.fontSize = `${FONT_SIZE_PX[next]}px`;
+    try {
+      localStorage.setItem(FONT_SIZE_STORAGE_KEY, next);
+    } catch {
+      // Ignore
+    }
+  }
 
   function toggleTheme() {
     setDarkMode((prev) => {
@@ -408,6 +444,28 @@ export default function HotDealsPage() {
                           <Check className="w-4 h-4 text-[#26a69a]" />
                         )}
                       </button>
+
+                      <div className="border-t border-zinc-200/80 dark:border-zinc-700/80 px-4 py-2.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
+                          Font Size
+                        </p>
+                        <div className="grid grid-cols-4 gap-1">
+                          {FONT_SIZE_LABELS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => changeFontSize(opt.id)}
+                              className={`py-1.5 rounded text-xs font-semibold transition-colors ${
+                                fontSize === opt.id
+                                  ? "bg-[#d32f2f] text-white"
+                                  : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   </>
                 )}
@@ -624,8 +682,30 @@ export default function HotDealsPage() {
               ))}
             </div>
 
-            {/* Drawer Footer: Theme Toggle */}
-            <div className="safe-bottom border-t border-zinc-200 dark:border-zinc-800 p-3">
+            {/* Drawer Footer: Font Size + Theme Toggle */}
+            <div className="safe-bottom border-t border-zinc-200 dark:border-zinc-800 p-3 space-y-2.5">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-1.5 px-1">
+                  Font Size
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {FONT_SIZE_LABELS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => changeFontSize(opt.id)}
+                      className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        fontSize === opt.id
+                          ? "bg-[#d32f2f] text-white"
+                          : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={toggleTheme}
