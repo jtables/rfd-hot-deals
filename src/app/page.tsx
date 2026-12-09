@@ -629,6 +629,28 @@ export default function HotDealsPage() {
 
             {/* Drawer Body */}
             <div className="flex-1 overflow-y-auto py-2">
+              <div className="px-4 py-2 border-b border-zinc-200 dark:border-zinc-800 mb-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
+                  Font Size
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {FONT_SIZE_LABELS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => changeFontSize(opt.id)}
+                      className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        fontSize === opt.id
+                          ? "bg-[#d32f2f] text-white"
+                          : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                 Sort Order
               </div>
@@ -682,30 +704,8 @@ export default function HotDealsPage() {
               ))}
             </div>
 
-            {/* Drawer Footer: Font Size + Theme Toggle */}
-            <div className="safe-bottom border-t border-zinc-200 dark:border-zinc-800 p-3 space-y-2.5">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-1.5 px-1">
-                  Font Size
-                </p>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {FONT_SIZE_LABELS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => changeFontSize(opt.id)}
-                      className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                        fontSize === opt.id
-                          ? "bg-[#d32f2f] text-white"
-                          : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
+            {/* Drawer Footer: Theme Toggle */}
+            <div className="safe-bottom border-t border-zinc-200 dark:border-zinc-800 p-3">
               <button
                 type="button"
                 onClick={toggleTheme}
@@ -741,6 +741,12 @@ export default function HotDealsPage() {
       {selectedDeal && (
         <DealDetailView
           deal={selectedDeal}
+          fontSize={fontSize}
+          onCycleFontSize={() => {
+            const order: FontSizeOption[] = ["sm", "md", "lg", "xl"];
+            const next = order[(order.indexOf(fontSize) + 1) % order.length];
+            changeFontSize(next);
+          }}
           onClose={() => setSelectedDeal(null)}
         />
       )}

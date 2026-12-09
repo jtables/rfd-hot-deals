@@ -16,10 +16,17 @@ import {
 
 interface DealDetailViewProps {
   deal: DealItem;
+  fontSize?: "sm" | "md" | "lg" | "xl";
+  onCycleFontSize?: () => void;
   onClose: () => void;
 }
 
-export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
+export function DealDetailView({
+  deal,
+  fontSize = "md",
+  onCycleFontSize,
+  onClose,
+}: DealDetailViewProps) {
   const [posts, setPosts] = useState<DealPost[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -215,15 +222,29 @@ export function DealDetailView({ deal, onClose }: DealDetailViewProps) {
               {scoreLabel}
             </span>
 
-            <a
-              href={deal.webUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 active:bg-white/25 text-xs font-semibold"
-            >
-              RFD
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            <div className="flex items-center gap-1.5">
+              {onCycleFontSize && (
+                <button
+                  type="button"
+                  onClick={onCycleFontSize}
+                  className="px-2 py-1.5 rounded-lg bg-white/15 active:bg-white/25 text-xs font-semibold"
+                  aria-label="Change font size"
+                  title={`Font size: ${fontSize.toUpperCase()}`}
+                >
+                  Aa · {fontSize.toUpperCase()}
+                </button>
+              )}
+
+              <a
+                href={deal.webUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 active:bg-white/25 text-xs font-semibold"
+              >
+                RFD
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
         </header>
 
