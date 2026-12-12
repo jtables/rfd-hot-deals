@@ -23,11 +23,13 @@ interface CategorySheetProps {
   sort: SortOption;
   selectedCategoryId: number;
   hideSticky: boolean;
+  showThumbnails: boolean;
   minScore: number | null;
   watchKeywords: string[];
   onSelectSort: (sort: SortOption) => void;
   onSelectCategory: (id: number) => void;
   onToggleHideSticky: (val: boolean) => void;
+  onToggleShowThumbnails: (val: boolean) => void;
   onSelectMinScore: (val: number | null) => void;
   onAddWatchKeyword: (kw: string) => void;
   onRemoveWatchKeyword: (kw: string) => void;
@@ -39,11 +41,13 @@ export function CategorySheet({
   sort,
   selectedCategoryId,
   hideSticky,
+  showThumbnails,
   minScore,
   watchKeywords,
   onSelectSort,
   onSelectCategory,
   onToggleHideSticky,
+  onToggleShowThumbnails,
   onSelectMinScore,
   onAddWatchKeyword,
   onRemoveWatchKeyword,
@@ -211,6 +215,33 @@ export function CategorySheet({
               <span
                 className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
                   hideSticky ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Thumbnails toggle */}
+          <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
+            <div>
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Show Thumbnails
+              </p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Preview item photos in the deals list
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showThumbnails}
+              onClick={() => onToggleShowThumbnails(!showThumbnails)}
+              className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors ${
+                showThumbnails ? "bg-[#26a69a]" : "bg-zinc-300 dark:bg-zinc-700"
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  showThumbnails ? "translate-x-6" : "translate-x-1"
                 }`}
               />
             </button>

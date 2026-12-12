@@ -9,12 +9,14 @@ import {
   loadMinScore,
   loadReadIds,
   loadSavedDeals,
+  loadShowThumbnails,
   loadThreadProgress,
   loadWatchKeywords,
   matchWatchKeyword,
   saveMinScore,
   saveReadIds,
   saveSavedDeals,
+  saveShowThumbnails,
   saveThreadProgress,
   saveWatchKeywords,
 } from "@/lib/storage";
@@ -78,6 +80,7 @@ export default function HotDealsPage() {
   const [sort, setSort] = useState<SortOption>("newest");
   const [categoryId, setCategoryId] = useState<number>(0);
   const [hideSticky, setHideSticky] = useState<boolean>(true);
+  const [showThumbnails, setShowThumbnails] = useState<boolean>(false);
   const [minScore, setMinScore] = useState<number | null>(null);
   const [feedMode, setFeedMode] = useState<FeedMode>("all");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -144,6 +147,7 @@ export default function HotDealsPage() {
       setWatchKeywords(loadWatchKeywords());
       setThreadProgress(loadThreadProgress());
       setMinScore(loadMinScore());
+      setShowThumbnails(loadShowThumbnails());
 
       const savedFont = localStorage.getItem(
         FONT_SIZE_STORAGE_KEY
@@ -233,6 +237,11 @@ export default function HotDealsPage() {
   function handleSelectMinScore(next: number | null) {
     setMinScore(next);
     saveMinScore(next);
+  }
+
+  function handleToggleShowThumbnails(next: boolean) {
+    setShowThumbnails(next);
+    saveShowThumbnails(next);
   }
 
   function handleToggleSaveDeal(deal: DealItem) {
@@ -755,6 +764,20 @@ export default function HotDealsPage() {
                         )}
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleToggleShowThumbnails(!showThumbnails);
+                          setMenuOpen(false);
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-sm flex items-center justify-between active:bg-zinc-100 dark:active:bg-zinc-800"
+                      >
+                        <span>Show Thumbnails</span>
+                        {showThumbnails && (
+                          <Check className="w-4 h-4 text-[#26a69a]" />
+                        )}
+                      </button>
+
                       <div className="border-t border-zinc-200/80 dark:border-zinc-700/80 px-4 py-2.5">
                         <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
                           Font Size
@@ -990,6 +1013,7 @@ export default function HotDealsPage() {
                   deal={deal}
                   isRead={isRead}
                   isSaved={savedIds.has(deal.id)}
+                  showThumbnails={showThumbnails}
                   newRepliesCount={newRepliesCount}
                   matchedKeyword={matchedKw}
                   onSelect={handleSelectDeal}
@@ -1228,6 +1252,7 @@ export default function HotDealsPage() {
         sort={sort}
         selectedCategoryId={categoryId}
         hideSticky={hideSticky}
+        showThumbnails={showThumbnails}
         minScore={minScore}
         watchKeywords={watchKeywords}
         onSelectSort={setSort}
@@ -1236,6 +1261,7 @@ export default function HotDealsPage() {
           setCategoryId(id);
         }}
         onToggleHideSticky={setHideSticky}
+        onToggleShowThumbnails={handleToggleShowThumbnails}
         onSelectMinScore={handleSelectMinScore}
         onAddWatchKeyword={handleAddWatchKeyword}
         onRemoveWatchKeyword={handleRemoveWatchKeyword}

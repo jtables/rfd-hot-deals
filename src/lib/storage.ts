@@ -7,6 +7,7 @@ export const SAVED_DEALS_KEY = "rfd_saved_deals";
 export const WATCH_KEYWORDS_KEY = "rfd_watch_keywords";
 export const THREAD_PROGRESS_KEY = "rfd_thread_progress";
 export const MIN_SCORE_KEY = "rfd_min_score";
+export const SHOW_THUMBNAILS_KEY = "rfd_show_thumbnails";
 
 export interface ThreadProgress {
   lastPage: number;
@@ -137,6 +138,22 @@ export function saveMinScore(minScore: number | null): void {
     } else {
       localStorage.setItem(MIN_SCORE_KEY, String(minScore));
     }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadShowThumbnails(): boolean {
+  try {
+    return localStorage.getItem(SHOW_THUMBNAILS_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveShowThumbnails(val: boolean): void {
+  try {
+    localStorage.setItem(SHOW_THUMBNAILS_KEY, String(val));
   } catch {
     // Ignore storage errors
   }
