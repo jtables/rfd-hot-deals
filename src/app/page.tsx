@@ -28,7 +28,6 @@ import {
 import { DealCard } from "@/components/DealCard";
 import { DealDetailView } from "@/components/DealDetailView";
 import { CategorySheet } from "@/components/CategorySheet";
-import { PaginationBar } from "@/components/PaginationBar";
 import {
   Menu,
   Search,
@@ -44,6 +43,7 @@ import {
   Bookmark,
   Sparkles,
   ArrowDown,
+  Loader2,
 } from "lucide-react";
 
 const SORT_LABELS: Record<SortOption, string> = {
@@ -75,7 +75,6 @@ const PULL_THRESHOLD_PX = 56;
 export default function HotDealsPage() {
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState<number | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [sort, setSort] = useState<SortOption>("newest");
   const [categoryId, setCategoryId] = useState<number>(0);
@@ -86,6 +85,7 @@ export default function HotDealsPage() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedDeal, setSelectedDeal] = useState<DealItem | null>(null);
@@ -104,6 +104,7 @@ export default function HotDealsPage() {
   const [fontSize, setFontSize] = useState<FontSizeOption>("md");
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const selectedDealRef = useRef<DealItem | null>(null);
   selectedDealRef.current = selectedDeal;
   const lastViewedDealRef = useRef<DealItem | null>(null);
@@ -279,7 +280,7 @@ export default function HotDealsPage() {
   const fetchDeals = useCallback(
     async (
       targetPage: number,
-      mode: "initial" | "refresh",
+      mode: "initial" | "refresh" | "more",
       bypassCache = false
     ) => {
       const queryParams: DealsQueryParams = {
@@ -290,46 +291,57 @@ export default function HotDealsPage() {
         query: debouncedQuery,
       };
 
+      const applyDeals = (
+        incoming: DealItem[],
+        nextPage: number,
+        nextHasMore: boolean
+      ) => {
+        if (mode === "more") {
+          setDeals((prev) => {
+            const seen = new Set(prev.map((d) => d.id));
+            const unique = incoming.filter((d) => !seen.has(d.id));
+            return [...prev, ...unique];
+          });
+        } else {
+          setDeals(incoming);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        setPage(nextPage);
+        setHasMore(nextHasMore);
+        if (nextHasMore) {
+          prefetchDeals({ ...queryParams, page: nextPage + 1 });
+        }
+      };
+
       if (bypassCache) {
         invalidateDealsCache();
       } else {
         const cached = getCachedDeals(queryParams);
         if (cached) {
-          setDeals(cached.deals);
-          setPage(cached.page);
-          setTotalPages(cached.totalPages);
-          setHasMore(cached.hasMore);
+          applyDeals(cached.deals, cached.page, cached.hasMore);
           setError(null);
           setLoading(false);
+          setLoadingMore(false);
           setRefreshing(false);
-          window.scrollTo({ top: 0, behavior: "smooth" });
-          if (cached.hasMore) {
-            prefetchDeals({ ...queryParams, page: cached.page + 1 });
-          }
           return;
         }
       }
 
       if (mode === "initial") setLoading(true);
       if (mode === "refresh") setRefreshing(true);
-      setError(null);
+      if (mode === "more") setLoadingMore(true);
+      if (mode !== "more") setError(null);
 
       try {
         const data = await fetchDealsCached(queryParams, { bypassCache });
-
-        setDeals(data.deals);
-        setPage(data.page);
-        setTotalPages(data.totalPages);
-        setHasMore(data.hasMore);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-
-        if (data.hasMore) {
-          prefetchDeals({ ...queryParams, page: data.page + 1 });
-        }
+        applyDeals(data.deals, data.page, data.hasMore);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load deals");
+        if (mode !== "more") {
+          setError(err instanceof Error ? err.message : "Failed to load deals");
+        }
       } finally {
         setLoading(false);
+        setLoadingMore(false);
         setRefreshing(false);
       }
     },
@@ -340,9 +352,32 @@ export default function HotDealsPage() {
     fetchDeals(1, "initial");
   }, [fetchDeals]);
 
-  function handlePageChange(nextPage: number) {
-    fetchDeals(nextPage, "initial");
-  }
+  // Continuous infinite scroll for the main feed (threads remain paged)
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (
+      !sentinel ||
+      feedMode === "saved" ||
+      !hasMore ||
+      loading ||
+      loadingMore ||
+      error
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchDeals(page + 1, "more");
+        }
+      },
+      { rootMargin: "400px" }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [feedMode, hasMore, loading, loadingMore, error, page, fetchDeals]);
 
   function handleSelectDeal(deal: DealItem) {
     const prevProgress = threadProgress[deal.id];
@@ -461,7 +496,7 @@ export default function HotDealsPage() {
     ) {
       handleSelectDeal(lastViewedDeal);
     } else if (wasPull && finalPull >= PULL_THRESHOLD_PX) {
-      fetchDeals(page, "refresh", true);
+      fetchDeals(1, "refresh", true);
     }
   }
 
@@ -611,7 +646,7 @@ export default function HotDealsPage() {
                 {feedMode !== "saved" && (
                   <button
                     type="button"
-                    onClick={() => fetchDeals(page, "refresh", true)}
+                    onClick={() => fetchDeals(1, "refresh", true)}
                     className="p-2.5 rounded-full active:bg-white/15"
                     aria-label="Refresh deals"
                   >
@@ -723,18 +758,6 @@ export default function HotDealsPage() {
           <div className="h-0.5 w-full bg-white/25 overflow-hidden">
             <div className="h-full w-1/3 bg-white animate-pulse" />
           </div>
-        )}
-
-        {/* Top pagination bar right under the red header */}
-        {!error && feedMode !== "saved" && (
-          <PaginationBar
-            page={page}
-            totalPages={totalPages}
-            hasMore={hasMore}
-            loading={loading}
-            onPageChange={handlePageChange}
-            position="top"
-          />
         )}
       </header>
 
@@ -938,6 +961,31 @@ export default function HotDealsPage() {
                 />
               );
             })}
+
+            {/* Infinite scroll sentinel & status footer */}
+            {feedMode !== "saved" && (
+              <div
+                ref={loadMoreRef}
+                className="py-5 flex items-center justify-center text-xs text-zinc-400 dark:text-zinc-500"
+              >
+                {loadingMore ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#d32f2f]" />
+                    Loading more deals...
+                  </span>
+                ) : hasMore ? (
+                  <button
+                    type="button"
+                    onClick={() => fetchDeals(page + 1, "more")}
+                    className="px-4 py-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium active:opacity-80"
+                  >
+                    Load more deals
+                  </button>
+                ) : (
+                  <span>You&apos;ve reached the end</span>
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>
