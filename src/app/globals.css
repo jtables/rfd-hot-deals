@@ -9,7 +9,7 @@
 
 html,
 body {
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
 }

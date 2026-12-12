@@ -42,7 +42,6 @@ import {
   Flame,
   Bookmark,
   Sparkles,
-  ArrowDown,
   Loader2,
 } from "lucide-react";
 
@@ -104,6 +103,7 @@ export default function HotDealsPage() {
   const [fontSize, setFontSize] = useState<FontSizeOption>("md");
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const selectedDealRef = useRef<DealItem | null>(null);
   selectedDealRef.current = selectedDeal;
@@ -156,6 +156,37 @@ export default function HotDealsPage() {
       // Ignore storage errors
     }
   }, []);
+
+  // Prevent native viewport rubber-banding while pulling to refresh at scrollY === 0
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+
+    function handleNativeTouchMove(e: TouchEvent) {
+      const state = feedTouchRef.current;
+      if (!state.active || e.touches.length !== 1) return;
+      if (selectedDealRef.current) return;
+
+      const dx = e.touches[0].clientX - state.startX;
+      const dy = e.touches[0].clientY - state.startY;
+
+      const isPullingDown =
+        state.locked === "pull" ||
+        (state.locked === "none" &&
+          window.scrollY <= 0 &&
+          dy > 4 &&
+          Math.abs(dy) >= Math.abs(dx) &&
+          feedMode !== "saved" &&
+          !refreshing);
+
+      if (isPullingDown && e.cancelable) {
+        e.preventDefault();
+      }
+    }
+
+    el.addEventListener("touchmove", handleNativeTouchMove, { passive: false });
+    return () => el.removeEventListener("touchmove", handleNativeTouchMove);
+  }, [feedMode, refreshing]);
 
   // Sync browser/iOS back navigation with open thread modal
   useEffect(() => {
@@ -821,6 +852,7 @@ export default function HotDealsPage() {
 
       {/* Main Deals List */}
       <main
+        ref={mainRef}
         onTouchStart={handleFeedTouchStart}
         onTouchMove={handleFeedTouchMove}
         onTouchEnd={endFeedSwipe}
@@ -831,23 +863,27 @@ export default function HotDealsPage() {
         onMouseLeave={endFeedSwipe}
         className="flex-1 max-w-2xl w-full mx-auto safe-bottom relative touch-pan-y select-none"
       >
-        {/* Pull-to-refresh indicator */}
+        {/* Floating Android-style circular pull-to-refresh spinner */}
         {pullDistance > 6 && (
           <div
-            className="flex items-center justify-center overflow-hidden text-xs font-medium text-zinc-500 dark:text-zinc-400 transition-[height]"
-            style={{ height: `${pullDistance}px` }}
+            className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none"
+            style={{
+              top: "calc(env(safe-area-inset-top, 0px) + 56px)",
+              transform: `translate(-50%, ${Math.min(64, pullDistance) - 12}px)`,
+              opacity: Math.min(1, pullDistance / 36),
+            }}
           >
-            <div className="inline-flex items-center gap-1.5">
-              <ArrowDown
-                className={`w-4 h-4 text-[#d32f2f] transition-transform ${
-                  pullDistance >= PULL_THRESHOLD_PX ? "rotate-180" : ""
+            <div className="w-9 h-9 rounded-full bg-white dark:bg-[#242429] shadow-lg border border-zinc-200/80 dark:border-zinc-700/80 flex items-center justify-center">
+              <RefreshCw
+                className={`w-4 h-4 transition-colors ${
+                  pullDistance >= PULL_THRESHOLD_PX
+                    ? "text-[#d32f2f]"
+                    : "text-zinc-500 dark:text-zinc-400"
                 }`}
+                style={{
+                  transform: `rotate(${Math.round((pullDistance / PULL_THRESHOLD_PX) * 240)}deg)`,
+                }}
               />
-              <span>
-                {pullDistance >= PULL_THRESHOLD_PX
-                  ? "Release to refresh"
-                  : "Pull to refresh"}
-              </span>
             </div>
           </div>
         )}
