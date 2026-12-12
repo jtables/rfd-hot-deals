@@ -2,18 +2,33 @@
 
 import { DealItem } from "@/lib/rfd";
 import { formatRelativeTime } from "@/lib/format";
+import { Bookmark, Sparkles } from "lucide-react";
 
 interface DealCardProps {
   deal: DealItem;
   isRead: boolean;
+  isSaved?: boolean;
+  newRepliesCount?: number;
+  matchedKeyword?: string | null;
   onSelect: (deal: DealItem) => void;
+  onToggleSave?: (deal: DealItem) => void;
 }
 
-export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
+export function DealCard({
+  deal,
+  isRead,
+  isSaved = false,
+  newRepliesCount = 0,
+  matchedKeyword = null,
+  onSelect,
+  onToggleSave,
+}: DealCardProps) {
   const scoreLabel = deal.score > 0 ? `+${deal.score}` : String(deal.score);
   const scoreClass =
     deal.score < 0
       ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-400"
+      : deal.score >= 25
+      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
       : "bg-zinc-200/80 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
 
   const dealerLabel = deal.dealer || deal.categoryName || "Hot Deal";
@@ -23,10 +38,17 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
       : `${deal.totalReplies.toLocaleString()} replies`;
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(deal)}
-      className="w-full text-left relative pl-7 pr-4 py-3 bg-white dark:bg-[#141416] active:bg-zinc-100 dark:active:bg-zinc-800/70 border-b border-zinc-200/90 dark:border-zinc-800/80 transition-colors"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(deal);
+        }
+      }}
+      className="w-full text-left relative pl-7 pr-4 py-3 bg-white dark:bg-[#141416] active:bg-zinc-100 dark:active:bg-zinc-800/70 border-b border-zinc-200/90 dark:border-zinc-800/80 transition-colors cursor-pointer"
     >
       {/* Classic teal unread indicator dot */}
       {!isRead && (
@@ -36,8 +58,8 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
         />
       )}
 
-      {/* Row 1: Bold retailer name + right-aligned relative time */}
-      <div className="flex items-baseline justify-between gap-2">
+      {/* Row 1: Bold retailer name + right-aligned relative time + bookmark */}
+      <div className="flex items-center justify-between gap-2">
         <span
           className={`text-sm font-semibold truncate ${
             isRead
@@ -52,9 +74,31 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
             </span>
           )}
         </span>
-        <span className="text-xs text-zinc-400 dark:text-zinc-500 shrink-0 tabular-nums">
-          {formatRelativeTime(deal.postTime)}
-        </span>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-xs text-zinc-400 dark:text-zinc-500 tabular-nums">
+            {formatRelativeTime(deal.postTime)}
+          </span>
+          {onToggleSave && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSave(deal);
+              }}
+              aria-label={isSaved ? "Remove bookmark" : "Bookmark deal"}
+              className={`-mr-1 p-1 rounded-md transition-colors ${
+                isSaved
+                  ? "text-[#d32f2f] dark:text-red-400"
+                  : "text-zinc-300 dark:text-zinc-700 hover:text-zinc-500 dark:hover:text-zinc-400"
+              }`}
+            >
+              <Bookmark
+                className={`w-3.5 h-3.5 ${isSaved ? "fill-current" : ""}`}
+              />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Row 2: Deal title */}
@@ -68,8 +112,8 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
         {deal.title}
       </h2>
 
-      {/* Row 3: Compact score pill + replies count */}
-      <div className="mt-2 flex items-center gap-2.5 text-xs">
+      {/* Row 3: Compact score pill + replies count + new replies + watchlist match */}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
         <span
           className={`inline-flex items-center justify-center min-w-[34px] px-1.5 py-[1px] rounded-[3px] text-[0.7rem] font-semibold tabular-nums ${scoreClass}`}
         >
@@ -78,7 +122,18 @@ export function DealCard({ deal, isRead, onSelect }: DealCardProps) {
         <span className="text-zinc-400 dark:text-zinc-500 tabular-nums">
           {replyText}
         </span>
+        {newRepliesCount > 0 && (
+          <span className="inline-flex items-center px-1.5 py-[1px] rounded-[3px] text-[0.68rem] font-semibold tabular-nums bg-[#26a69a]/15 text-[#00796b] dark:text-[#4db6ac]">
+            +{newRepliesCount} new
+          </span>
+        )}
+        {matchedKeyword && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[3px] text-[0.68rem] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300">
+            <Sparkles className="w-2.5 h-2.5" />
+            {matchedKeyword}
+          </span>
+        )}
       </div>
-    </button>
+    </div>
   );
 }

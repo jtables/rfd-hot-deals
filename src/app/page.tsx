@@ -1,7 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { DealItem, DealsResponse, RFD_CATEGORIES, SortOption } from "@/lib/rfd";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DealItem, RFD_CATEGORIES, SortOption } from "@/lib/rfd";
+import {
+  FONT_SIZE_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  ThreadProgressMap,
+  loadMinScore,
+  loadReadIds,
+  loadSavedDeals,
+  loadThreadProgress,
+  loadWatchKeywords,
+  matchWatchKeyword,
+  saveMinScore,
+  saveReadIds,
+  saveSavedDeals,
+  saveThreadProgress,
+  saveWatchKeywords,
+} from "@/lib/storage";
+import {
+  DealsQueryParams,
+  fetchDealsCached,
+  getCachedDeals,
+  invalidateDealsCache,
+  prefetchDeals,
+} from "@/lib/clientCache";
 import { DealCard } from "@/components/DealCard";
 import { DealDetailView } from "@/components/DealDetailView";
 import { CategorySheet } from "@/components/CategorySheet";
@@ -18,6 +41,9 @@ import {
   Sun,
   Check,
   Flame,
+  Bookmark,
+  Sparkles,
+  ArrowDown,
 } from "lucide-react";
 
 const SORT_LABELS: Record<SortOption, string> = {
@@ -27,11 +53,8 @@ const SORT_LABELS: Record<SortOption, string> = {
   replies: "Most Replies",
 };
 
-const READ_STORAGE_KEY = "rfd_read_deal_ids";
-const THEME_STORAGE_KEY = "rfd_theme";
-const FONT_SIZE_STORAGE_KEY = "rfd_font_size";
-
 type FontSizeOption = "sm" | "md" | "lg" | "xl";
+type FeedMode = "all" | "saved" | "watchlist";
 
 const FONT_SIZE_PX: Record<FontSizeOption, number> = {
   sm: 14,
@@ -47,6 +70,8 @@ const FONT_SIZE_LABELS: Array<{ id: FontSizeOption; label: string }> = [
   { id: "xl", label: "XL" },
 ];
 
+const PULL_THRESHOLD_PX = 56;
+
 export default function HotDealsPage() {
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [page, setPage] = useState(1);
@@ -55,6 +80,8 @@ export default function HotDealsPage() {
   const [sort, setSort] = useState<SortOption>("newest");
   const [categoryId, setCategoryId] = useState<number>(0);
   const [hideSticky, setHideSticky] = useState<boolean>(true);
+  const [minScore, setMinScore] = useState<number | null>(null);
+  const [feedMode, setFeedMode] = useState<FeedMode>("all");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -62,33 +89,45 @@ export default function HotDealsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedDeal, setSelectedDeal] = useState<DealItem | null>(null);
+  const [resumePageOnOpen, setResumePageOnOpen] = useState<number | null>(null);
   const [lastViewedDeal, setLastViewedDeal] = useState<DealItem | null>(null);
   const [forwardDrag, setForwardDrag] = useState(0);
+  const [pullDistance, setPullDistance] = useState(0);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [readIds, setReadIds] = useState<Set<number>>(new Set());
+  const [savedDeals, setSavedDeals] = useState<DealItem[]>([]);
+  const [watchKeywords, setWatchKeywords] = useState<string[]>([]);
+  const [threadProgress, setThreadProgress] = useState<ThreadProgressMap>({});
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [fontSize, setFontSize] = useState<FontSizeOption>("md");
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedDealRef = useRef<DealItem | null>(null);
+  selectedDealRef.current = selectedDeal;
+  const lastViewedDealRef = useRef<DealItem | null>(null);
+  lastViewedDealRef.current = lastViewedDeal;
+
   const feedTouchRef = useRef<{
     active: boolean;
     startX: number;
     startY: number;
     lastDx: number;
+    lastPull: number;
     startTime: number;
-    locked: "none" | "horizontal" | "vertical";
+    locked: "none" | "horizontal" | "vertical" | "pull";
   }>({
     active: false,
     startX: 0,
     startY: 0,
     lastDx: 0,
+    lastPull: 0,
     startTime: 0,
     locked: "none",
   });
 
-  // Initialize theme and read history from localStorage
+  // Initialize persisted preferences and user state from localStorage
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
@@ -99,11 +138,11 @@ export default function HotDealsPage() {
       setDarkMode(prefersDark);
       document.documentElement.classList.toggle("dark", prefersDark);
 
-      const savedRead = localStorage.getItem(READ_STORAGE_KEY);
-      if (savedRead) {
-        const parsed = JSON.parse(savedRead) as number[];
-        setReadIds(new Set(parsed));
-      }
+      setReadIds(loadReadIds());
+      setSavedDeals(loadSavedDeals());
+      setWatchKeywords(loadWatchKeywords());
+      setThreadProgress(loadThreadProgress());
+      setMinScore(loadMinScore());
 
       const savedFont = localStorage.getItem(
         FONT_SIZE_STORAGE_KEY
@@ -115,6 +154,25 @@ export default function HotDealsPage() {
     } catch {
       // Ignore storage errors
     }
+  }, []);
+
+  // Sync browser/iOS back navigation with open thread modal
+  useEffect(() => {
+    function handlePopState(e: PopStateEvent) {
+      const stateDealId = (e.state as { dealId?: number } | null)?.dealId;
+      if (!stateDealId && selectedDealRef.current) {
+        setSelectedDeal(null);
+      } else if (
+        stateDealId &&
+        !selectedDealRef.current &&
+        lastViewedDealRef.current?.id === stateDealId
+      ) {
+        setSelectedDeal(lastViewedDealRef.current);
+      }
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
   function changeFontSize(next: FontSizeOption) {
@@ -140,6 +198,69 @@ export default function HotDealsPage() {
     });
   }
 
+  function handleSelectMinScore(next: number | null) {
+    setMinScore(next);
+    saveMinScore(next);
+  }
+
+  function handleToggleSaveDeal(deal: DealItem) {
+    setSavedDeals((prev) => {
+      const exists = prev.some((d) => d.id === deal.id);
+      const next = exists
+        ? prev.filter((d) => d.id !== deal.id)
+        : [deal, ...prev];
+      saveSavedDeals(next);
+      return next;
+    });
+  }
+
+  function handleAddWatchKeyword(raw: string) {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setWatchKeywords((prev) => {
+      if (prev.some((k) => k.toLowerCase() === trimmed.toLowerCase())) {
+        return prev;
+      }
+      const next = [...prev, trimmed];
+      saveWatchKeywords(next);
+      return next;
+    });
+  }
+
+  function handleRemoveWatchKeyword(kw: string) {
+    setWatchKeywords((prev) => {
+      const next = prev.filter((k) => k !== kw);
+      saveWatchKeywords(next);
+      return next;
+    });
+  }
+
+  const handlePageVisited = useCallback(
+    (dealId: number, visitedPage: number, totalReplies: number) => {
+      setThreadProgress((prev) => {
+        const existing = prev[dealId];
+        if (
+          existing &&
+          existing.lastPage === visitedPage &&
+          existing.lastReplies === totalReplies
+        ) {
+          return prev;
+        }
+        const next: ThreadProgressMap = {
+          ...prev,
+          [dealId]: {
+            lastPage: visitedPage,
+            lastReplies: totalReplies,
+            visitedAt: Date.now(),
+          },
+        };
+        saveThreadProgress(next);
+        return next;
+      });
+    },
+    []
+  );
+
   // Focus search input when opened
   useEffect(() => {
     if (searchOpen) {
@@ -156,33 +277,55 @@ export default function HotDealsPage() {
   }, [searchInput]);
 
   const fetchDeals = useCallback(
-    async (targetPage: number, mode: "initial" | "refresh") => {
+    async (
+      targetPage: number,
+      mode: "initial" | "refresh",
+      bypassCache = false
+    ) => {
+      const queryParams: DealsQueryParams = {
+        page: targetPage,
+        sort,
+        categoryId,
+        hideSticky,
+        query: debouncedQuery,
+      };
+
+      if (bypassCache) {
+        invalidateDealsCache();
+      } else {
+        const cached = getCachedDeals(queryParams);
+        if (cached) {
+          setDeals(cached.deals);
+          setPage(cached.page);
+          setTotalPages(cached.totalPages);
+          setHasMore(cached.hasMore);
+          setError(null);
+          setLoading(false);
+          setRefreshing(false);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          if (cached.hasMore) {
+            prefetchDeals({ ...queryParams, page: cached.page + 1 });
+          }
+          return;
+        }
+      }
+
       if (mode === "initial") setLoading(true);
       if (mode === "refresh") setRefreshing(true);
       setError(null);
 
       try {
-        const params = new URLSearchParams({
-          page: String(targetPage),
-          sort,
-          category: String(categoryId),
-          hideSticky: String(hideSticky),
-        });
-        if (debouncedQuery) {
-          params.set("q", debouncedQuery);
-        }
-
-        const res = await fetch(`/api/deals?${params.toString()}`);
-        if (!res.ok) {
-          throw new Error(`Server returned ${res.status}`);
-        }
-        const data = (await res.json()) as DealsResponse;
+        const data = await fetchDealsCached(queryParams, { bypassCache });
 
         setDeals(data.deals);
         setPage(data.page);
         setTotalPages(data.totalPages);
         setHasMore(data.hasMore);
         window.scrollTo({ top: 0, behavior: "smooth" });
+
+        if (data.hasMore) {
+          prefetchDeals({ ...queryParams, page: data.page + 1 });
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load deals");
       } finally {
@@ -202,29 +345,52 @@ export default function HotDealsPage() {
   }
 
   function handleSelectDeal(deal: DealItem) {
+    const prevProgress = threadProgress[deal.id];
+    setResumePageOnOpen(prevProgress?.lastPage ?? null);
     setSelectedDeal(deal);
     setLastViewedDeal(deal);
+
+    try {
+      const currentState = window.history.state as { dealId?: number } | null;
+      if (currentState?.dealId !== deal.id) {
+        const url = new URL(window.location.href);
+        url.searchParams.set("deal", String(deal.id));
+        window.history.pushState({ dealId: deal.id }, "", url.toString());
+      }
+    } catch {
+      // Ignore history API errors
+    }
+
     setReadIds((prev) => {
       const next = new Set(prev);
       next.add(deal.id);
-      try {
-        const arr = Array.from(next).slice(-300);
-        localStorage.setItem(READ_STORAGE_KEY, JSON.stringify(arr));
-      } catch {
-        // Ignore
-      }
+      saveReadIds(next);
       return next;
     });
   }
 
-  // Swipe left on the main feed to jump back forward into the last viewed thread
+  function handleCloseDeal() {
+    try {
+      const currentState = window.history.state as { dealId?: number } | null;
+      if (currentState?.dealId) {
+        window.history.back();
+        return;
+      }
+    } catch {
+      // Fallback to direct close
+    }
+    setSelectedDeal(null);
+  }
+
+  // Swipe left on feed to reopen last thread, or pull down at top to refresh
   function startFeedSwipe(clientX: number, clientY: number) {
-    if (!lastViewedDeal || selectedDeal || drawerOpen || filterSheetOpen) return;
+    if (selectedDeal || drawerOpen || filterSheetOpen) return;
     feedTouchRef.current = {
       active: true,
       startX: clientX,
       startY: clientY,
       lastDx: 0,
+      lastPull: 0,
       startTime: Date.now(),
       locked: "none",
     };
@@ -232,14 +398,22 @@ export default function HotDealsPage() {
 
   function moveFeedSwipe(clientX: number, clientY: number) {
     const state = feedTouchRef.current;
-    if (!state.active || !lastViewedDeal || selectedDeal) return;
+    if (!state.active || selectedDeal) return;
     const dx = clientX - state.startX;
     const dy = clientY - state.startY;
 
     if (state.locked === "none") {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (lastViewedDeal && dx < 0 && Math.abs(dx) > Math.abs(dy) * 1.15) {
         state.locked = "horizontal";
+      } else if (
+        dy > 0 &&
+        Math.abs(dy) > Math.abs(dx) * 1.15 &&
+        window.scrollY <= 0 &&
+        feedMode !== "saved" &&
+        !refreshing
+      ) {
+        state.locked = "pull";
       } else {
         state.locked = "vertical";
         return;
@@ -250,6 +424,16 @@ export default function HotDealsPage() {
       const clamped = Math.min(120, Math.max(0, -dx));
       state.lastDx = clamped;
       setForwardDrag(clamped);
+    } else if (state.locked === "pull") {
+      if (window.scrollY > 0) {
+        state.locked = "vertical";
+        state.lastPull = 0;
+        setPullDistance(0);
+        return;
+      }
+      const clamped = Math.min(88, Math.max(0, dy * 0.52));
+      state.lastPull = clamped;
+      setPullDistance(clamped);
     }
   }
 
@@ -257,21 +441,27 @@ export default function HotDealsPage() {
     const state = feedTouchRef.current;
     if (!state.active) return;
     const wasHorizontal = state.locked === "horizontal";
+    const wasPull = state.locked === "pull";
     const finalDx = state.lastDx;
+    const finalPull = state.lastPull;
     const elapsed = Math.max(1, Date.now() - state.startTime);
     const velocity = finalDx / elapsed;
 
     state.active = false;
     state.locked = "none";
     state.lastDx = 0;
+    state.lastPull = 0;
     setForwardDrag(0);
+    setPullDistance(0);
 
     if (
       wasHorizontal &&
       lastViewedDeal &&
       (finalDx > 60 || (velocity > 0.3 && finalDx > 25))
     ) {
-      setSelectedDeal(lastViewedDeal);
+      handleSelectDeal(lastViewedDeal);
+    } else if (wasPull && finalPull >= PULL_THRESHOLD_PX) {
+      fetchDeals(page, "refresh", true);
     }
   }
 
@@ -300,9 +490,60 @@ export default function HotDealsPage() {
     setSearchInput("");
   }
 
+  const savedIds = useMemo(
+    () => new Set(savedDeals.map((d) => d.id)),
+    [savedDeals]
+  );
+
+  const watchlistMatchCount = useMemo(() => {
+    if (watchKeywords.length === 0) return 0;
+    return deals.filter((d) => matchWatchKeyword(d, watchKeywords) !== null)
+      .length;
+  }, [deals, watchKeywords]);
+
+  const displayedDeals = useMemo(() => {
+    let list = feedMode === "saved" ? savedDeals : deals;
+
+    if (feedMode === "saved" && debouncedQuery) {
+      const terms = debouncedQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      list = list.filter((d) => {
+        const haystack = `${d.title} ${d.dealer} ${d.categoryName} ${d.saleInfo} ${d.price}`.toLowerCase();
+        return terms.every((t) => haystack.includes(t));
+      });
+    }
+
+    if (feedMode === "watchlist") {
+      list = list.filter((d) => matchWatchKeyword(d, watchKeywords) !== null);
+    }
+
+    if (minScore !== null) {
+      list = list.filter((d) => d.score >= minScore);
+    }
+
+    return list;
+  }, [feedMode, savedDeals, deals, debouncedQuery, watchKeywords, minScore]);
+
   const activeCategoryName =
     RFD_CATEGORIES.find((c) => c.id === categoryId)?.name || "All Categories";
-  const hasActiveFilter = categoryId !== 0 || sort !== "newest";
+  const hasActiveFilter =
+    categoryId !== 0 ||
+    sort !== "newest" ||
+    minScore !== null ||
+    watchKeywords.length > 0;
+
+  const headerTitle =
+    feedMode === "saved"
+      ? "Saved Deals"
+      : feedMode === "watchlist"
+      ? "Watchlist"
+      : "Hot Deals";
+
+  const showActiveFilterBar =
+    feedMode !== "all" ||
+    debouncedQuery.length > 0 ||
+    categoryId !== 0 ||
+    sort !== "newest" ||
+    minScore !== null;
 
   return (
     <div className="min-h-screen flex flex-col bg-white dark:bg-[#141416]">
@@ -340,7 +581,7 @@ export default function HotDealsPage() {
               )}
             </div>
           ) : (
-            /* Standard classic header: Menu + Title on left, Search + Filter + Overflow on right */
+            /* Standard classic header: Menu + Title on left, Refresh + Search + Filter + Overflow on right */
             <>
               <div className="flex items-center gap-2 min-w-0">
                 <button
@@ -353,29 +594,32 @@ export default function HotDealsPage() {
                 </button>
                 <div className="min-w-0">
                   <h1 className="text-[19px] font-medium tracking-tight leading-tight truncate">
-                    Hot Deals
+                    {headerTitle}
                   </h1>
-                  {(categoryId !== 0 || sort !== "newest") && (
-                    <p className="text-[11px] text-white/80 leading-tight truncate">
-                      {sort !== "newest" ? SORT_LABELS[sort] : ""}
-                      {sort !== "newest" && categoryId !== 0 ? " · " : ""}
-                      {categoryId !== 0 ? activeCategoryName : ""}
-                    </p>
-                  )}
+                  {(categoryId !== 0 || sort !== "newest") &&
+                    feedMode !== "saved" && (
+                      <p className="text-[11px] text-white/80 leading-tight truncate">
+                        {sort !== "newest" ? SORT_LABELS[sort] : ""}
+                        {sort !== "newest" && categoryId !== 0 ? " · " : ""}
+                        {categoryId !== 0 ? activeCategoryName : ""}
+                      </p>
+                    )}
                 </div>
               </div>
 
               <div className="flex items-center relative">
-                <button
-                  type="button"
-                  onClick={() => fetchDeals(page, "refresh")}
-                  className="p-2.5 rounded-full active:bg-white/15"
-                  aria-label="Refresh deals"
-                >
-                  <RefreshCw
-                    className={`w-5 h-5 ${refreshing ? "animate-spin" : ""}`}
-                  />
-                </button>
+                {feedMode !== "saved" && (
+                  <button
+                    type="button"
+                    onClick={() => fetchDeals(page, "refresh", true)}
+                    className="p-2.5 rounded-full active:bg-white/15"
+                    aria-label="Refresh deals"
+                  >
+                    <RefreshCw
+                      className={`w-5 h-5 ${refreshing ? "animate-spin" : ""}`}
+                    />
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -482,7 +726,7 @@ export default function HotDealsPage() {
         )}
 
         {/* Top pagination bar right under the red header */}
-        {!error && (
+        {!error && feedMode !== "saved" && (
           <PaginationBar
             page={page}
             totalPages={totalPages}
@@ -495,10 +739,30 @@ export default function HotDealsPage() {
       </header>
 
       {/* Active search/filter indicator bar (only shown when filtered) */}
-      {(debouncedQuery || categoryId !== 0 || sort !== "newest") && (
+      {showActiveFilterBar && (
         <div className="bg-zinc-50 dark:bg-[#1a1a1d] border-b border-zinc-200 dark:border-zinc-800">
           <div className="max-w-2xl mx-auto px-3 py-1.5 flex flex-wrap items-center gap-1.5">
-            {sort !== "newest" && (
+            {feedMode !== "all" && (
+              <button
+                type="button"
+                onClick={() => setFeedMode("all")}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              >
+                {feedMode === "saved" ? "Saved Deals" : "Watchlist"}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+            {minScore !== null && (
+              <button
+                type="button"
+                onClick={() => handleSelectMinScore(null)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-emerald-600/15 text-emerald-700 dark:text-emerald-400"
+              >
+                Score ≥ {minScore > 0 ? `+${minScore}` : minScore}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+            {sort !== "newest" && feedMode !== "saved" && (
               <button
                 type="button"
                 onClick={() => setSort("newest")}
@@ -508,7 +772,7 @@ export default function HotDealsPage() {
                 <X className="w-3 h-3" />
               </button>
             )}
-            {categoryId !== 0 && (
+            {categoryId !== 0 && feedMode !== "saved" && (
               <button
                 type="button"
                 onClick={() => setCategoryId(0)}
@@ -544,6 +808,27 @@ export default function HotDealsPage() {
         onMouseLeave={endFeedSwipe}
         className="flex-1 max-w-2xl w-full mx-auto safe-bottom relative touch-pan-y select-none"
       >
+        {/* Pull-to-refresh indicator */}
+        {pullDistance > 6 && (
+          <div
+            className="flex items-center justify-center overflow-hidden text-xs font-medium text-zinc-500 dark:text-zinc-400 transition-[height]"
+            style={{ height: `${pullDistance}px` }}
+          >
+            <div className="inline-flex items-center gap-1.5">
+              <ArrowDown
+                className={`w-4 h-4 text-[#d32f2f] transition-transform ${
+                  pullDistance >= PULL_THRESHOLD_PX ? "rotate-180" : ""
+                }`}
+              />
+              <span>
+                {pullDistance >= PULL_THRESHOLD_PX
+                  ? "Release to refresh"
+                  : "Pull to refresh"}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Subtle right-edge pill while swiping left to reopen last thread */}
         {forwardDrag > 16 && lastViewedDeal && (
           <div
@@ -553,7 +838,8 @@ export default function HotDealsPage() {
             Reopen thread →
           </div>
         )}
-        {loading ? (
+
+        {loading && feedMode !== "saved" ? (
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
             {Array.from({ length: 10 }).map((_, i) => (
               <div key={i} className="pl-7 pr-4 py-3 animate-pulse space-y-2">
@@ -570,36 +856,88 @@ export default function HotDealsPage() {
               </div>
             ))}
           </div>
-        ) : error ? (
+        ) : error && feedMode !== "saved" ? (
           <div className="p-8 text-center">
             <p className="text-sm text-red-600 dark:text-red-400 mb-3">
               {error}
             </p>
             <button
               type="button"
-              onClick={() => fetchDeals(1, "initial")}
+              onClick={() => fetchDeals(1, "initial", true)}
               className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-sm font-semibold"
             >
               Try Again
             </button>
           </div>
-        ) : deals.length === 0 ? (
+        ) : displayedDeals.length === 0 ? (
           <div className="p-10 text-center text-zinc-500 dark:text-zinc-400">
-            <p className="text-sm font-medium mb-1">No matching deals found.</p>
-            <p className="text-xs">
-              Try clearing your search or switching back to All Categories.
-            </p>
+            {feedMode === "saved" ? (
+              <>
+                <p className="text-sm font-medium mb-1">No saved deals yet.</p>
+                <p className="text-xs mb-4">
+                  Tap the bookmark icon on any deal to save it for later.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setFeedMode("all")}
+                  className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-xs font-semibold"
+                >
+                  Browse Hot Deals
+                </button>
+              </>
+            ) : feedMode === "watchlist" && watchKeywords.length === 0 ? (
+              <>
+                <p className="text-sm font-medium mb-1">
+                  Your watchlist is empty.
+                </p>
+                <p className="text-xs mb-4">
+                  Add keywords like Costco, OLED, or Aeroplan to highlight
+                  matching deals automatically.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setFilterSheetOpen(true)}
+                  className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-xs font-semibold"
+                >
+                  Add Watch Keywords
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-medium mb-1">
+                  No matching deals found.
+                </p>
+                <p className="text-xs">
+                  Try clearing your search, lowering the minimum score, or
+                  switching back to All Categories.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <div>
-            {deals.map((deal) => (
-              <DealCard
-                key={deal.id}
-                deal={deal}
-                isRead={readIds.has(deal.id)}
-                onSelect={handleSelectDeal}
-              />
-            ))}
+            {displayedDeals.map((deal) => {
+              const progress = threadProgress[deal.id];
+              const isRead = readIds.has(deal.id);
+              const newRepliesCount =
+                isRead && progress && deal.totalReplies > progress.lastReplies
+                  ? deal.totalReplies - progress.lastReplies
+                  : 0;
+              const matchedKw = matchWatchKeyword(deal, watchKeywords);
+
+              return (
+                <DealCard
+                  key={deal.id}
+                  deal={deal}
+                  isRead={isRead}
+                  isSaved={savedIds.has(deal.id)}
+                  newRepliesCount={newRepliesCount}
+                  matchedKeyword={matchedKw}
+                  onSelect={handleSelectDeal}
+                  onToggleSave={handleToggleSaveDeal}
+                />
+              );
+            })}
           </div>
         )}
       </main>
@@ -651,6 +989,79 @@ export default function HotDealsPage() {
                 </div>
               </div>
 
+              {/* Feed Views: All / Saved / Watchlist */}
+              <div className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                Views
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedMode("all");
+                  setDrawerOpen(false);
+                }}
+                className={`w-full px-4 py-2.5 text-left text-sm flex items-center justify-between ${
+                  feedMode === "all"
+                    ? "bg-red-50 dark:bg-red-950/30 text-[#d32f2f] dark:text-red-400 font-semibold"
+                    : "text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Flame className="w-4 h-4" />
+                  All Hot Deals
+                </span>
+                {feedMode === "all" && (
+                  <Check className="w-4 h-4 text-[#d32f2f]" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedMode("saved");
+                  setDrawerOpen(false);
+                }}
+                className={`w-full px-4 py-2.5 text-left text-sm flex items-center justify-between ${
+                  feedMode === "saved"
+                    ? "bg-red-50 dark:bg-red-950/30 text-[#d32f2f] dark:text-red-400 font-semibold"
+                    : "text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Bookmark className="w-4 h-4" />
+                  Saved Deals
+                </span>
+                {savedDeals.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
+                    {savedDeals.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedMode("watchlist");
+                  setDrawerOpen(false);
+                }}
+                className={`w-full px-4 py-2.5 text-left text-sm flex items-center justify-between ${
+                  feedMode === "watchlist"
+                    ? "bg-red-50 dark:bg-red-950/30 text-[#d32f2f] dark:text-red-400 font-semibold"
+                    : "text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Sparkles className="w-4 h-4 text-amber-500" />
+                  Watchlist
+                </span>
+                {watchKeywords.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                    {watchlistMatchCount}
+                  </span>
+                )}
+              </button>
+
+              <div className="my-2 border-t border-zinc-200 dark:border-zinc-800" />
+
               <div className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
                 Sort Order
               </div>
@@ -660,17 +1071,18 @@ export default function HotDealsPage() {
                     key={opt}
                     type="button"
                     onClick={() => {
+                      setFeedMode("all");
                       setSort(opt);
                       setDrawerOpen(false);
                     }}
                     className={`w-full px-4 py-2.5 text-left text-sm flex items-center justify-between ${
-                      sort === opt
+                      sort === opt && feedMode !== "saved"
                         ? "bg-red-50 dark:bg-red-950/30 text-[#d32f2f] dark:text-red-400 font-semibold"
                         : "text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800"
                     }`}
                   >
                     <span>{SORT_LABELS[opt]}</span>
-                    {sort === opt && (
+                    {sort === opt && feedMode !== "saved" && (
                       <Check className="w-4 h-4 text-[#d32f2f]" />
                     )}
                   </button>
@@ -687,17 +1099,18 @@ export default function HotDealsPage() {
                   key={cat.id}
                   type="button"
                   onClick={() => {
+                    setFeedMode("all");
                     setCategoryId(cat.id);
                     setDrawerOpen(false);
                   }}
                   className={`w-full px-4 py-2.5 text-left text-sm flex items-center justify-between ${
-                    categoryId === cat.id
+                    categoryId === cat.id && feedMode !== "saved"
                       ? "bg-red-50 dark:bg-red-950/30 text-[#d32f2f] dark:text-red-400 font-semibold"
                       : "text-zinc-800 dark:text-zinc-200 active:bg-zinc-100 dark:active:bg-zinc-800"
                   }`}
                 >
                   <span className="truncate">{cat.name}</span>
-                  {categoryId === cat.id && (
+                  {categoryId === cat.id && feedMode !== "saved" && (
                     <Check className="w-4 h-4 text-[#d32f2f] shrink-0" />
                   )}
                 </button>
@@ -731,9 +1144,17 @@ export default function HotDealsPage() {
         sort={sort}
         selectedCategoryId={categoryId}
         hideSticky={hideSticky}
+        minScore={minScore}
+        watchKeywords={watchKeywords}
         onSelectSort={setSort}
-        onSelectCategory={setCategoryId}
+        onSelectCategory={(id) => {
+          setFeedMode("all");
+          setCategoryId(id);
+        }}
         onToggleHideSticky={setHideSticky}
+        onSelectMinScore={handleSelectMinScore}
+        onAddWatchKeyword={handleAddWatchKeyword}
+        onRemoveWatchKeyword={handleRemoveWatchKeyword}
         onClose={() => setFilterSheetOpen(false)}
       />
 
@@ -742,12 +1163,16 @@ export default function HotDealsPage() {
         <DealDetailView
           deal={selectedDeal}
           fontSize={fontSize}
+          isSaved={savedIds.has(selectedDeal.id)}
+          onToggleSave={handleToggleSaveDeal}
+          initialResumePage={resumePageOnOpen}
+          onPageVisited={handlePageVisited}
           onCycleFontSize={() => {
             const order: FontSizeOption[] = ["sm", "md", "lg", "xl"];
             const next = order[(order.indexOf(fontSize) + 1) % order.length];
             changeFontSize(next);
           }}
-          onClose={() => setSelectedDeal(null)}
+          onClose={handleCloseDeal}
         />
       )}
     </div>

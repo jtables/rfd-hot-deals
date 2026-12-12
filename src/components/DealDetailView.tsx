@@ -1,9 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { DealDetailResponse, DealItem, DealPost } from "@/lib/rfd";
+import { DealItem, DealPost } from "@/lib/rfd";
 import { formatRelativeTime } from "@/lib/format";
+import {
+  fetchPostsCached,
+  getCachedPosts,
+  prefetchPosts,
+} from "@/lib/clientCache";
 import { PaginationBar } from "@/components/PaginationBar";
+import { ImageLightbox } from "@/components/ImageLightbox";
 import {
   ChevronLeft,
   ExternalLink,
@@ -12,12 +18,21 @@ import {
   ThumbsDown,
   Loader2,
   MessageSquare,
+  Bookmark,
+  Share2,
+  Check,
+  History,
+  X,
 } from "lucide-react";
 
 interface DealDetailViewProps {
   deal: DealItem;
   fontSize?: "sm" | "md" | "lg" | "xl";
   onCycleFontSize?: () => void;
+  isSaved?: boolean;
+  onToggleSave?: (deal: DealItem) => void;
+  initialResumePage?: number | null;
+  onPageVisited?: (dealId: number, page: number, totalReplies: number) => void;
   onClose: () => void;
 }
 
@@ -25,6 +40,10 @@ export function DealDetailView({
   deal,
   fontSize = "md",
   onCycleFontSize,
+  isSaved = false,
+  onToggleSave,
+  initialResumePage = null,
+  onPageVisited,
   onClose,
 }: DealDetailViewProps) {
   const [posts, setPosts] = useState<DealPost[]>([]);
@@ -35,8 +54,14 @@ export function DealDetailView({
   const [dragX, setDragX] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [copiedToast, setCopiedToast] = useState(false);
+  const [dismissedResume, setDismissedResume] = useState(false);
 
   const scrollRef = useRef<HTMLElement | null>(null);
+  const onPageVisitedRef = useRef(onPageVisited);
+  onPageVisitedRef.current = onPageVisited;
+
   const touchRef = useRef<{
     active: boolean;
     startX: number;
@@ -55,23 +80,39 @@ export function DealDetailView({
 
   useEffect(() => {
     setPage(1);
+    setDismissedResume(false);
   }, [deal.id]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setError(null);
 
-    fetch(`/api/deals/${deal.id}?page=${page}`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<DealDetailResponse>;
-      })
+    const cached = getCachedPosts(deal.id, page);
+    if (cached) {
+      setPosts(cached.posts);
+      const nextTotal = Math.max(1, cached.totalPages);
+      setTotalPages(nextTotal);
+      setLoading(false);
+      scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+      if (page < nextTotal) {
+        prefetchPosts(deal.id, page + 1);
+      }
+      return;
+    }
+
+    setLoading(true);
+    fetchPostsCached(deal.id, page)
       .then((data) => {
         if (cancelled) return;
         setPosts(data.posts);
-        setTotalPages(Math.max(1, data.totalPages));
+        const nextTotal = Math.max(1, data.totalPages);
+        setTotalPages(nextTotal);
         scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+        if (page < nextTotal) {
+          prefetchPosts(deal.id, page + 1);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -84,9 +125,46 @@ export function DealDetailView({
     return () => {
       cancelled = true;
     };
-  }, [deal.id, page]);
+  }, [deal.id, deal.totalReplies, page]);
+
+  async function handleShare() {
+    const shareData = {
+      title: deal.title,
+      url: deal.webUrl,
+    };
+
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share(shareData);
+        return;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(deal.webUrl);
+      setCopiedToast(true);
+      setTimeout(() => setCopiedToast(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+
+  function handlePostBodyClick(e: React.MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement | null;
+    if (target && target.tagName === "IMG") {
+      const img = target as HTMLImageElement;
+      if (img.src) {
+        e.preventDefault();
+        e.stopPropagation();
+        setLightboxSrc(img.src);
+      }
+    }
+  }
 
   function startSwipe(clientX: number, clientY: number) {
+    if (lightboxSrc) return;
     touchRef.current = {
       active: true,
       startX: clientX,
@@ -159,6 +237,9 @@ export function DealDetailView({
 
   function handleMouseDown(e: React.MouseEvent) {
     if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    // Allow normal mouse text selection inside post bodies and interactive controls
+    if (target?.closest(".rfd-post-body, a, button, input, h1")) return;
     startSwipe(e.clientX, e.clientY);
   }
 
@@ -176,6 +257,12 @@ export function DealDetailView({
       : "bg-white/20 text-white";
 
   const backdropOpacity = Math.max(0, 0.35 * (1 - dragX / 360));
+  const showResumeBanner =
+    !dismissedResume &&
+    page === 1 &&
+    initialResumePage !== null &&
+    initialResumePage > 1 &&
+    totalPages > 1;
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden">
@@ -202,27 +289,59 @@ export function DealDetailView({
             ? "transform 180ms cubic-bezier(0.32, 0.72, 0, 1)"
             : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
-        className="relative h-full w-full bg-zinc-100 dark:bg-[#141416] flex flex-col overflow-hidden shadow-2xl touch-pan-y select-none"
+        className={`relative h-full w-full bg-zinc-100 dark:bg-[#141416] flex flex-col overflow-hidden shadow-2xl touch-pan-y ${
+          isDragging ? "select-none" : ""
+        }`}
       >
         {/* iOS-style sticky navigation bar */}
         <header className="safe-top bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-sm shrink-0">
-          <div className="h-12 px-2 flex items-center justify-between gap-2 max-w-2xl mx-auto">
+          <div className="h-12 px-2 flex items-center justify-between gap-1.5 max-w-2xl mx-auto">
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg active:bg-white/15 font-medium text-sm"
+              className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-lg active:bg-white/15 font-medium text-sm shrink-0"
             >
               <ChevronLeft className="w-5 h-5 -ml-1" />
               Deals
             </button>
 
             <span
-              className={`px-2 py-0.5 rounded-full text-xs font-bold ${scoreBadgeClass}`}
+              className={`px-2 py-0.5 rounded-full text-xs font-bold shrink-0 ${scoreBadgeClass}`}
             >
               {scoreLabel}
             </span>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 shrink-0">
+              {onToggleSave && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSave(deal)}
+                  className={`p-1.5 rounded-lg active:bg-white/25 transition-colors ${
+                    isSaved ? "bg-white/25 text-amber-200" : "bg-white/15 text-white"
+                  }`}
+                  aria-label={isSaved ? "Remove from Saved" : "Save deal"}
+                  title={isSaved ? "Saved" : "Save deal"}
+                >
+                  <Bookmark
+                    className={`w-4 h-4 ${isSaved ? "fill-current" : ""}`}
+                  />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleShare}
+                className="p-1.5 rounded-lg bg-white/15 active:bg-white/25 text-white"
+                aria-label="Share deal"
+                title="Share deal"
+              >
+                {copiedToast ? (
+                  <Check className="w-4 h-4 text-emerald-200" />
+                ) : (
+                  <Share2 className="w-4 h-4" />
+                )}
+              </button>
+
               {onCycleFontSize && (
                 <button
                   type="button"
@@ -231,7 +350,7 @@ export function DealDetailView({
                   aria-label="Change font size"
                   title={`Font size: ${fontSize.toUpperCase()}`}
                 >
-                  Aa · {fontSize.toUpperCase()}
+                  Aa
                 </button>
               )}
 
@@ -239,7 +358,7 @@ export function DealDetailView({
                 href={deal.webUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 active:bg-white/25 text-xs font-semibold"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white/15 active:bg-white/25 text-xs font-semibold"
               >
                 RFD
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -312,6 +431,50 @@ export function DealDetailView({
               )}
             </div>
 
+            {/* Resume reading banner */}
+            {showResumeBanner && (
+              <div className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-[#26a69a]/12 dark:bg-[#26a69a]/15 border border-[#26a69a]/25 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-zinc-800 dark:text-zinc-100">
+                  <History className="w-4 h-4 text-[#00796b] dark:text-[#4db6ac] shrink-0" />
+                  <span className="truncate">
+                    Last read on <strong>p.{Math.min(initialResumePage, totalPages)}</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedResume(true);
+                      setPage(Math.min(initialResumePage, totalPages));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#26a69a] text-white text-xs font-semibold active:opacity-85"
+                  >
+                    Resume
+                  </button>
+                  {totalPages > initialResumePage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDismissedResume(true);
+                        setPage(totalPages);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-semibold"
+                    >
+                      Latest (p.{totalPages})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedResume(true)}
+                    className="p-1 rounded-full text-zinc-500 hover:text-zinc-700 dark:text-zinc-400"
+                    aria-label="Dismiss resume banner"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Posts list */}
             {loading ? (
               <div className="py-16 flex flex-col items-center gap-2 text-zinc-500">
@@ -335,68 +498,123 @@ export function DealDetailView({
               </div>
             ) : (
               <div className="divide-y divide-zinc-200 dark:divide-zinc-800 mt-2">
-                {posts.map((post, idx) => (
-                  <article
-                    key={post.id}
-                    className="bg-white dark:bg-[#1a1a1d] px-4 py-3.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate">
-                          {post.authorName}
-                        </span>
-                        {page === 1 && idx === 0 && post.number === 1 && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-600/10 text-[#d32f2f] dark:text-red-400">
-                            OP
+                {posts.map((post, idx) => {
+                  const hasVotes = post.votesUp > 0 || post.votesDown > 0;
+                  const netVotes = post.votesUp - post.votesDown;
+
+                  return (
+                    <article
+                      key={post.id}
+                      className="bg-white dark:bg-[#1a1a1d] px-4 py-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate">
+                            {post.authorName}
                           </span>
+                          {page === 1 && idx === 0 && post.number === 1 && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-600/10 text-[#d32f2f] dark:text-red-400">
+                              OP
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                          {hasVotes && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums ${
+                                netVotes > 0
+                                  ? "bg-emerald-600/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400"
+                                  : netVotes < 0
+                                  ? "bg-red-600/10 text-red-700 dark:bg-red-500/15 dark:text-red-400"
+                                  : "bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400"
+                              }`}
+                            >
+                              {post.votesUp > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <ThumbsUp className="w-2.5 h-2.5" />
+                                  {post.votesUp}
+                                </span>
+                              )}
+                              {post.votesDown > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <ThumbsDown className="w-2.5 h-2.5" />
+                                  {post.votesDown}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          <span>#{post.number}</span>
+                          <span>•</span>
+                          <span>{formatRelativeTime(post.postTime)}</span>
+                        </div>
+                      </div>
+
+                      {/* Cover image on OP */}
+                      {page === 1 &&
+                        idx === 0 &&
+                        post.number === 1 &&
+                        deal.coverImage && (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxSrc(deal.coverImage)}
+                            className="block w-full mb-3 text-left cursor-zoom-in"
+                            aria-label="Zoom deal image"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={deal.coverImage}
+                              alt=""
+                              className="w-full max-h-72 object-contain rounded-lg bg-zinc-100 dark:bg-zinc-800"
+                            />
+                          </button>
                         )}
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                        <span>#{post.number}</span>
-                        <span>•</span>
-                        <span>{formatRelativeTime(post.postTime)}</span>
-                      </div>
-                    </div>
 
-                    {/* Cover image on OP */}
-                    {page === 1 &&
-                      idx === 0 &&
-                      post.number === 1 &&
-                      deal.coverImage && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={deal.coverImage}
-                          alt=""
-                          className="w-full max-h-72 object-contain rounded-lg bg-zinc-100 dark:bg-zinc-800 mb-3"
-                        />
-                      )}
+                      <div
+                        onClick={handlePostBodyClick}
+                        className="rfd-post-body text-sm leading-relaxed text-zinc-800 dark:text-zinc-200 break-words"
+                        dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
+                      />
 
-                    <div
-                      className="rfd-post-body text-sm leading-relaxed text-zinc-800 dark:text-zinc-200 break-words"
-                      dangerouslySetInnerHTML={{ __html: post.bodyHtml }}
-                    />
-
-                    {post.attachments.length > 0 && !(page === 1 && idx === 0) && (
-                      <div className="mt-2.5 flex flex-wrap gap-2">
-                        {post.attachments.map((url, i) => (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            key={i}
-                            src={url}
-                            alt=""
-                            loading="lazy"
-                            className="max-h-48 rounded-lg border border-zinc-200 dark:border-zinc-800"
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </article>
-                ))}
+                      {post.attachments.length > 0 &&
+                        !(page === 1 && idx === 0) && (
+                          <div className="mt-2.5 flex flex-wrap gap-2">
+                            {post.attachments.map((url, i) => (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={() => setLightboxSrc(url)}
+                                className="cursor-zoom-in"
+                                aria-label="Zoom attachment image"
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={url}
+                                  alt=""
+                                  loading="lazy"
+                                  className="max-h-48 rounded-lg border border-zinc-200 dark:border-zinc-800"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </div>
         </main>
+
+        {/* Share copied toast */}
+        {copiedToast && (
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-2 rounded-full bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs font-semibold shadow-lg pointer-events-none">
+            Link copied to clipboard
+          </div>
+        )}
       </div>
+
+      {/* Full-screen image lightbox */}
+      <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
     </div>
   );
 }

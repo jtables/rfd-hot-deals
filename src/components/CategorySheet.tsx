@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { RFD_CATEGORIES, SortOption } from "@/lib/rfd";
-import { Check, X, SlidersHorizontal } from "lucide-react";
+import { Check, X, SlidersHorizontal, Plus, Sparkles } from "lucide-react";
 
 const SORT_OPTIONS: Array<{ id: SortOption; label: string }> = [
   { id: "newest", label: "Newest" },
@@ -10,14 +11,26 @@ const SORT_OPTIONS: Array<{ id: SortOption; label: string }> = [
   { id: "replies", label: "Most Replies" },
 ];
 
+const MIN_SCORE_OPTIONS: Array<{ value: number | null; label: string }> = [
+  { value: null, label: "All" },
+  { value: 0, label: "≥ 0" },
+  { value: 10, label: "≥ +10" },
+  { value: 25, label: "≥ +25" },
+];
+
 interface CategorySheetProps {
   open: boolean;
   sort: SortOption;
   selectedCategoryId: number;
   hideSticky: boolean;
+  minScore: number | null;
+  watchKeywords: string[];
   onSelectSort: (sort: SortOption) => void;
   onSelectCategory: (id: number) => void;
   onToggleHideSticky: (val: boolean) => void;
+  onSelectMinScore: (val: number | null) => void;
+  onAddWatchKeyword: (kw: string) => void;
+  onRemoveWatchKeyword: (kw: string) => void;
   onClose: () => void;
 }
 
@@ -26,12 +39,27 @@ export function CategorySheet({
   sort,
   selectedCategoryId,
   hideSticky,
+  minScore,
+  watchKeywords,
   onSelectSort,
   onSelectCategory,
   onToggleHideSticky,
+  onSelectMinScore,
+  onAddWatchKeyword,
+  onRemoveWatchKeyword,
   onClose,
 }: CategorySheetProps) {
+  const [kwInput, setKwInput] = useState("");
+
   if (!open) return null;
+
+  function handleAddKeyword(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = kwInput.trim();
+    if (!trimmed) return;
+    onAddWatchKeyword(trimmed);
+    setKwInput("");
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center">
@@ -91,6 +119,74 @@ export function CategorySheet({
                 );
               })}
             </div>
+          </div>
+
+          {/* Minimum score filter */}
+          <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 mb-2">
+              Minimum Score
+            </p>
+            <div className="grid grid-cols-4 gap-1.5">
+              {MIN_SCORE_OPTIONS.map((opt) => {
+                const active = minScore === opt.value;
+                return (
+                  <button
+                    key={String(opt.value)}
+                    type="button"
+                    onClick={() => onSelectMinScore(opt.value)}
+                    className={`py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                      active
+                        ? "bg-[#d32f2f] text-white"
+                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Keyword Watchlist */}
+          <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
+            <div className="flex items-center gap-1.5 mb-2">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                Keyword Watchlist
+              </p>
+            </div>
+            <form onSubmit={handleAddKeyword} className="flex gap-2">
+              <input
+                type="text"
+                value={kwInput}
+                onChange={(e) => setKwInput(e.target.value)}
+                placeholder="e.g. Costco, OLED, Aeroplan..."
+                className="flex-1 h-9 px-3 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:ring-2 focus:ring-[#d32f2f]"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3 h-9 rounded-lg bg-[#d32f2f] active:bg-[#b71c1c] text-white text-xs font-semibold shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add
+              </button>
+            </form>
+            {watchKeywords.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {watchKeywords.map((kw) => (
+                  <button
+                    key={kw}
+                    type="button"
+                    onClick={() => onRemoveWatchKeyword(kw)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    aria-label={`Remove keyword ${kw}`}
+                  >
+                    {kw}
+                    <X className="w-3 h-3" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Sticky toggle */}

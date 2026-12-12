@@ -1,0 +1,145 @@
+import { DealDetailResponse, DealsResponse, SortOption } from "@/lib/rfd";
+
+const CACHE_TTL_MS = 45_000;
+
+interface CacheEntry<T> {
+  data: T;
+  timestamp: number;
+}
+
+const dealsCache = new Map<string, CacheEntry<DealsResponse>>();
+const dealsInFlight = new Map<string, Promise<DealsResponse>>();
+
+const postsCache = new Map<string, CacheEntry<DealDetailResponse>>();
+const postsInFlight = new Map<string, Promise<DealDetailResponse>>();
+
+export interface DealsQueryParams {
+  page: number;
+  sort: SortOption;
+  categoryId: number;
+  hideSticky: boolean;
+  query: string;
+}
+
+export function buildDealsCacheKey(p: DealsQueryParams): string {
+  return `${p.page}|${p.sort}|${p.categoryId}|${p.hideSticky}|${p.query}`;
+}
+
+export function getCachedDeals(p: DealsQueryParams): DealsResponse | null {
+  const entry = dealsCache.get(buildDealsCacheKey(p));
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
+    dealsCache.delete(buildDealsCacheKey(p));
+    return null;
+  }
+  return entry.data;
+}
+
+export function invalidateDealsCache(): void {
+  dealsCache.clear();
+}
+
+export async function fetchDealsCached(
+  p: DealsQueryParams,
+  options?: { bypassCache?: boolean }
+): Promise<DealsResponse> {
+  const key = buildDealsCacheKey(p);
+  if (!options?.bypassCache) {
+    const cached = getCachedDeals(p);
+    if (cached) return cached;
+    const inflight = dealsInFlight.get(key);
+    if (inflight) return inflight;
+  }
+
+  const params = new URLSearchParams({
+    page: String(p.page),
+    sort: p.sort,
+    category: String(p.categoryId),
+    hideSticky: String(p.hideSticky),
+  });
+  if (p.query) {
+    params.set("q", p.query);
+  }
+
+  const promise = fetch(`/api/deals?${params.toString()}`)
+    .then(async (res) => {
+      if (!res.ok) {
+        throw new Error(`Server returned ${res.status}`);
+      }
+      const data = (await res.json()) as DealsResponse;
+      dealsCache.set(key, { data, timestamp: Date.now() });
+      return data;
+    })
+    .finally(() => {
+      dealsInFlight.delete(key);
+    });
+
+  dealsInFlight.set(key, promise);
+  return promise;
+}
+
+export function prefetchDeals(p: DealsQueryParams): void {
+  if (getCachedDeals(p)) return;
+  const key = buildDealsCacheKey(p);
+  if (dealsInFlight.has(key)) return;
+  fetchDealsCached(p).catch(() => {
+    // Ignore background prefetch errors
+  });
+}
+
+function buildPostsKey(topicId: number, page: number): string {
+  return `${topicId}|${page}`;
+}
+
+export function getCachedPosts(
+  topicId: number,
+  page: number
+): DealDetailResponse | null {
+  const key = buildPostsKey(topicId, page);
+  const entry = postsCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
+    postsCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+export async function fetchPostsCached(
+  topicId: number,
+  page: number,
+  options?: { bypassCache?: boolean }
+): Promise<DealDetailResponse> {
+  const key = buildPostsKey(topicId, page);
+  if (!options?.bypassCache) {
+    const cached = getCachedPosts(topicId, page);
+    if (cached) return cached;
+    const inflight = postsInFlight.get(key);
+    if (inflight) return inflight;
+  }
+
+  const promise = fetch(`/api/deals/${topicId}?page=${page}`)
+    .then(async (res) => {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as DealDetailResponse;
+      postsCache.set(key, { data, timestamp: Date.now() });
+      return data;
+    })
+    .finally(() => {
+      postsInFlight.delete(key);
+    });
+
+  postsInFlight.set(key, promise);
+  return promise;
+}
+
+export function prefetchPosts(topicId: number, page: number): void {
+  if (getCachedPosts(topicId, page)) return;
+  const key = buildPostsKey(topicId, page);
+  if (postsInFlight.has(key)) return;
+  fetchPostsCached(topicId, page).catch(() => {
+    // Ignore background prefetch errors
+  });
+}
