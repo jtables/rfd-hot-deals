@@ -23,6 +23,7 @@ import {
   Check,
   History,
   X,
+  ZoomIn,
 } from "lucide-react";
 
 interface DealDetailViewProps {
@@ -155,18 +156,19 @@ export function DealDetailView({
     const target = e.target as HTMLElement | null;
     if (target && target.tagName === "IMG") {
       const img = target as HTMLImageElement;
+      const imgSrc = img.currentSrc || img.src;
       if (
         img.classList.contains("emoji") ||
         img.classList.contains("smilies") ||
-        img.src.includes("twemoji") ||
-        img.src.includes("/smilies/")
+        imgSrc.includes("twemoji") ||
+        imgSrc.includes("/smilies/")
       ) {
         return;
       }
-      if (img.src) {
+      if (imgSrc) {
         e.preventDefault();
         e.stopPropagation();
-        setLightboxSrc(img.src);
+        setLightboxSrc(imgSrc);
       }
     }
   }
@@ -565,7 +567,7 @@ export function DealDetailView({
                           <button
                             type="button"
                             onClick={() => setLightboxSrc(deal.coverImage)}
-                            className="block w-full mb-3 text-left cursor-zoom-in"
+                            className="relative group block w-full mb-3 text-left cursor-zoom-in rounded-lg overflow-hidden"
                             aria-label="Zoom deal image"
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -574,6 +576,10 @@ export function DealDetailView({
                               alt=""
                               className="w-full max-h-72 object-contain rounded-lg bg-zinc-100 dark:bg-zinc-800"
                             />
+                            <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 text-white text-[11px] font-medium backdrop-blur-sm">
+                              <ZoomIn className="w-3 h-3" />
+                              Zoom
+                            </span>
                           </button>
                         )}
 
@@ -591,7 +597,7 @@ export function DealDetailView({
                                 key={i}
                                 type="button"
                                 onClick={() => setLightboxSrc(url)}
-                                className="cursor-zoom-in"
+                                className="relative group cursor-zoom-in rounded-lg overflow-hidden"
                                 aria-label="Zoom attachment image"
                               >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -601,6 +607,9 @@ export function DealDetailView({
                                   loading="lazy"
                                   className="max-h-48 rounded-lg border border-zinc-200 dark:border-zinc-800"
                                 />
+                                <span className="pointer-events-none absolute bottom-1.5 right-1.5 p-1 rounded-full bg-black/60 text-white backdrop-blur-sm">
+                                  <ZoomIn className="w-3 h-3" />
+                                </span>
                               </button>
                             ))}
                           </div>

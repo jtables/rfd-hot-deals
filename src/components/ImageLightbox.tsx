@@ -1,59 +1,548 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { X, ZoomIn, ZoomOut, ExternalLink } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { X, ZoomIn, ZoomOut, ExternalLink, RotateCcw } from "lucide-react";
 
 interface ImageLightboxProps {
   src: string | null;
   onClose: () => void;
 }
 
-export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
-  const [zoomed, setZoomed] = useState(false);
+const MIN_SCALE = 1;
+const MAX_SCALE = 5;
+const DOUBLE_TAP_SCALE = 2.5;
+const ZOOM_STEPS = [1, 1.75, 2.5, 3.5, 5];
 
+function clamp(val: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, val));
+}
+
+function getTouchDistance(t1: React.Touch | Touch, t2: React.Touch | Touch) {
+  const dx = t1.clientX - t2.clientX;
+  const dy = t1.clientY - t2.clientY;
+  return Math.hypot(dx, dy);
+}
+
+function getTouchMidpoint(t1: React.Touch | Touch, t2: React.Touch | Touch) {
+  return {
+    x: (t1.clientX + t2.clientX) / 2,
+    y: (t1.clientY + t2.clientY) / 2,
+  };
+}
+
+export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
+  const [scale, setScale] = useState(1);
+  const [tx, setTx] = useState(0);
+  const [ty, setTy] = useState(0);
+  const [dismissY, setDismissY] = useState(0);
+  const [isInteracting, setIsInteracting] = useState(false);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  // Keep latest transform values in a ref for smooth gesture handlers
+  const transformRef = useRef({ scale: 1, tx: 0, ty: 0 });
+  transformRef.current = { scale, tx, ty };
+
+  const gestureRef = useRef<{
+    mode: "none" | "pan" | "pinch" | "dismiss";
+    startX: number;
+    startY: number;
+    startTx: number;
+    startTy: number;
+    startScale: number;
+    startDist: number;
+    startMidX: number;
+    startMidY: number;
+    moved: boolean;
+    startTime: number;
+    lastDismissY: number;
+  }>({
+    mode: "none",
+    startX: 0,
+    startY: 0,
+    startTx: 0,
+    startTy: 0,
+    startScale: 1,
+    startDist: 0,
+    startMidX: 0,
+    startMidY: 0,
+    moved: false,
+    startTime: 0,
+    lastDismissY: 0,
+  });
+
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const mouseDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    startTx: number;
+    startTy: number;
+    moved: boolean;
+  }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+    startTx: 0,
+    startTy: 0,
+    moved: false,
+  });
+
+  const clampTranslation = useCallback(
+    (nextTx: number, nextTy: number, nextScale: number) => {
+      if (nextScale <= MIN_SCALE + 0.01) {
+        return { tx: 0, ty: 0 };
+      }
+      const viewport = viewportRef.current;
+      const img = imgRef.current;
+      if (!viewport || !img) {
+        return { tx: nextTx, ty: nextTy };
+      }
+
+      const scaledWidth = img.offsetWidth * nextScale;
+      const scaledHeight = img.offsetHeight * nextScale;
+      const maxTx = Math.max(0, (scaledWidth - viewport.clientWidth) / 2);
+      const maxTy = Math.max(0, (scaledHeight - viewport.clientHeight) / 2);
+
+      return {
+        tx: clamp(nextTx, -maxTx, maxTx),
+        ty: clamp(nextTy, -maxTy, maxTy),
+      };
+    },
+    []
+  );
+
+  const zoomToPoint = useCallback(
+    (
+      nextScaleRaw: number,
+      focalClientX?: number,
+      focalClientY?: number,
+      animate = true
+    ) => {
+      const nextScale = clamp(nextScaleRaw, MIN_SCALE, MAX_SCALE);
+      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+
+      setIsInteracting(!animate);
+
+      if (nextScale <= MIN_SCALE + 0.01) {
+        setScale(MIN_SCALE);
+        setTx(0);
+        setTy(0);
+        return;
+      }
+
+      const viewport = viewportRef.current;
+      let nextTx = curTx;
+      let nextTy = curTy;
+
+      if (
+        viewport &&
+        typeof focalClientX === "number" &&
+        typeof focalClientY === "number"
+      ) {
+        const rect = viewport.getBoundingClientRect();
+        const dx = focalClientX - (rect.left + rect.width / 2);
+        const dy = focalClientY - (rect.top + rect.height / 2);
+        const ratio = nextScale / curScale;
+        nextTx = dx - (dx - curTx) * ratio;
+        nextTy = dy - (dy - curTy) * ratio;
+      } else {
+        const ratio = nextScale / curScale;
+        nextTx = curTx * ratio;
+        nextTy = curTy * ratio;
+      }
+
+      const clamped = clampTranslation(nextTx, nextTy, nextScale);
+      setScale(nextScale);
+      setTx(clamped.tx);
+      setTy(clamped.ty);
+    },
+    [clampTranslation]
+  );
+
+  const handleZoomIn = useCallback(() => {
+    const cur = transformRef.current.scale;
+    const next = ZOOM_STEPS.find((s) => s > cur + 0.1) ?? MAX_SCALE;
+    zoomToPoint(next, undefined, undefined, true);
+  }, [zoomToPoint]);
+
+  const handleZoomOut = useCallback(() => {
+    const cur = transformRef.current.scale;
+    const prev = [...ZOOM_STEPS].reverse().find((s) => s < cur - 0.1) ?? MIN_SCALE;
+    zoomToPoint(prev, undefined, undefined, true);
+  }, [zoomToPoint]);
+
+  const handleReset = useCallback(() => {
+    zoomToPoint(MIN_SCALE, undefined, undefined, true);
+  }, [zoomToPoint]);
+
+  // Reset state whenever image source changes
   useEffect(() => {
-    setZoomed(false);
+    setScale(1);
+    setTx(0);
+    setTy(0);
+    setDismissY(0);
+    setIsInteracting(false);
+    lastTapRef.current = null;
   }, [src]);
 
+  // Keyboard shortcuts
   useEffect(() => {
     if (!src) return;
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        onClose();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        handleZoomIn();
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        handleZoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        handleReset();
+      }
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [src, onClose]);
+  }, [src, onClose, handleZoomIn, handleZoomOut, handleReset]);
+
+  // Non-passive wheel listener for smooth mouse-wheel and trackpad pinch zoom
+  useEffect(() => {
+    if (!src) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    function handleWheel(e: WheelEvent) {
+      e.preventDefault();
+      const { scale: curScale } = transformRef.current;
+      // Trackpad pinch sets ctrlKey=true with smaller deltaY; mouse wheel uses larger deltaY
+      const intensity = e.ctrlKey ? 0.012 : 0.0025;
+      const factor = Math.exp(-e.deltaY * intensity);
+      const nextScale = clamp(curScale * factor, MIN_SCALE, MAX_SCALE);
+      zoomToPoint(nextScale, e.clientX, e.clientY, false);
+    }
+
+    viewport.addEventListener("wheel", handleWheel, { passive: false });
+    return () => viewport.removeEventListener("wheel", handleWheel);
+  }, [src, zoomToPoint]);
+
+  // Re-clamp pan if window resizes while zoomed
+  useEffect(() => {
+    if (!src) return;
+    function handleResize() {
+      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+      const clamped = clampTranslation(curTx, curTy, curScale);
+      setTx(clamped.tx);
+      setTy(clamped.ty);
+    }
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [src, clampTranslation]);
 
   if (!src) return null;
 
+  function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length === 2) {
+      const dist = getTouchDistance(e.touches[0], e.touches[1]);
+      const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+      gestureRef.current = {
+        mode: "pinch",
+        startX: mid.x,
+        startY: mid.y,
+        startTx: curTx,
+        startTy: curTy,
+        startScale: curScale,
+        startDist: Math.max(1, dist),
+        startMidX: mid.x,
+        startMidY: mid.y,
+        moved: true,
+        startTime: Date.now(),
+        lastDismissY: 0,
+      };
+      setIsInteracting(true);
+      setDismissY(0);
+    } else if (e.touches.length === 1) {
+      const touch = e.touches[0];
+      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+      gestureRef.current = {
+        mode: curScale > MIN_SCALE + 0.01 ? "pan" : "dismiss",
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTx: curTx,
+        startTy: curTy,
+        startScale: curScale,
+        startDist: 0,
+        startMidX: 0,
+        startMidY: 0,
+        moved: false,
+        startTime: Date.now(),
+        lastDismissY: 0,
+      };
+      setIsInteracting(true);
+    }
+  }
+
+  function handleTouchMove(e: React.TouchEvent<HTMLDivElement>) {
+    const g = gestureRef.current;
+
+    if (e.touches.length === 2) {
+      if (g.mode !== "pinch") {
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+        const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+        g.mode = "pinch";
+        g.startTx = curTx;
+        g.startTy = curTy;
+        g.startScale = curScale;
+        g.startDist = Math.max(1, dist);
+        g.startMidX = mid.x;
+        g.startMidY = mid.y;
+        g.moved = true;
+        setDismissY(0);
+        return;
+      }
+
+      const dist = getTouchDistance(e.touches[0], e.touches[1]);
+      const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+      const nextScale = clamp(
+        g.startScale * (dist / g.startDist),
+        MIN_SCALE,
+        MAX_SCALE
+      );
+
+      const viewport = viewportRef.current;
+      let nextTx = g.startTx;
+      let nextTy = g.startTy;
+
+      if (viewport) {
+        const rect = viewport.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const startDx = g.startMidX - cx;
+        const startDy = g.startMidY - cy;
+        const curDx = mid.x - cx;
+        const curDy = mid.y - cy;
+        const ratio = nextScale / g.startScale;
+
+        // Keep the initial pinch focal point tracking the current pinch midpoint
+        nextTx = curDx - (startDx - g.startTx) * ratio;
+        nextTy = curDy - (startDy - g.startTy) * ratio;
+      }
+
+      const clamped = clampTranslation(nextTx, nextTy, nextScale);
+      setScale(nextScale);
+      setTx(clamped.tx);
+      setTy(clamped.ty);
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const touch = e.touches[0];
+      const dx = touch.clientX - g.startX;
+      const dy = touch.clientY - g.startY;
+      if (Math.hypot(dx, dy) > 6) {
+        g.moved = true;
+      }
+
+      if (g.mode === "pan") {
+        const clamped = clampTranslation(
+          g.startTx + dx,
+          g.startTy + dy,
+          transformRef.current.scale
+        );
+        setTx(clamped.tx);
+        setTy(clamped.ty);
+      } else if (g.mode === "dismiss") {
+        if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 0.8) {
+          g.lastDismissY = dy;
+          setDismissY(dy);
+        }
+      }
+    }
+  }
+
+  function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
+    const g = gestureRef.current;
+
+    // Transition smoothly from 2-finger pinch to 1-finger pan if one finger remains
+    if (e.touches.length === 1 && g.mode === "pinch") {
+      const touch = e.touches[0];
+      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+      g.mode = curScale > MIN_SCALE + 0.01 ? "pan" : "none";
+      g.startX = touch.clientX;
+      g.startY = touch.clientY;
+      g.startTx = curTx;
+      g.startTy = curTy;
+      g.moved = true;
+      return;
+    }
+
+    if (e.touches.length > 0) return;
+
+    setIsInteracting(false);
+
+    // Handle swipe-down to close at 1x
+    if (g.mode === "dismiss" && g.lastDismissY > 0) {
+      const elapsed = Math.max(1, Date.now() - g.startTime);
+      const velocity = g.lastDismissY / elapsed;
+      if (g.lastDismissY > 110 || (velocity > 0.45 && g.lastDismissY > 45)) {
+        g.mode = "none";
+        g.lastDismissY = 0;
+        setDismissY(0);
+        onClose();
+        return;
+      }
+      setDismissY(0);
+    }
+
+    // Snap back cleanly if barely zoomed
+    if (transformRef.current.scale < 1.05) {
+      setScale(MIN_SCALE);
+      setTx(0);
+      setTy(0);
+    }
+
+    // Detect double-tap to zoom in/out on the tapped spot
+    if (!g.moved && e.changedTouches.length === 1) {
+      const touch = e.changedTouches[0];
+      const now = Date.now();
+      const prev = lastTapRef.current;
+      if (
+        prev &&
+        now - prev.time < 300 &&
+        Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 40
+      ) {
+        lastTapRef.current = null;
+        if (transformRef.current.scale > MIN_SCALE + 0.1) {
+          zoomToPoint(MIN_SCALE, undefined, undefined, true);
+        } else {
+          zoomToPoint(DOUBLE_TAP_SCALE, touch.clientX, touch.clientY, true);
+        }
+      } else {
+        lastTapRef.current = {
+          time: now,
+          x: touch.clientX,
+          y: touch.clientY,
+        };
+      }
+    }
+
+    g.mode = "none";
+    g.lastDismissY = 0;
+  }
+
+  function handleMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    if (e.button !== 0) return;
+    if (transformRef.current.scale <= MIN_SCALE + 0.01) return;
+    e.preventDefault();
+    mouseDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTx: transformRef.current.tx,
+      startTy: transformRef.current.ty,
+      moved: false,
+    };
+    setIsInteracting(true);
+  }
+
+  function handleMouseMove(e: React.MouseEvent<HTMLDivElement>) {
+    const drag = mouseDragRef.current;
+    if (!drag.active) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) > 4) {
+      drag.moved = true;
+    }
+    const clamped = clampTranslation(
+      drag.startTx + dx,
+      drag.startTy + dy,
+      transformRef.current.scale
+    );
+    setTx(clamped.tx);
+    setTy(clamped.ty);
+  }
+
+  function handleMouseUp() {
+    if (!mouseDragRef.current.active) return;
+    mouseDragRef.current.active = false;
+    setIsInteracting(false);
+  }
+
+  function handleDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (transformRef.current.scale > MIN_SCALE + 0.1) {
+      zoomToPoint(MIN_SCALE, undefined, undefined, true);
+    } else {
+      zoomToPoint(DOUBLE_TAP_SCALE, e.clientX, e.clientY, true);
+    }
+  }
+
+  const isZoomed = scale > MIN_SCALE + 0.05;
+  const zoomPercent = Math.round(scale * 100);
+  const backdropOpacity = Math.max(0.25, 0.95 * (1 - dismissY / 380));
+
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/95 flex flex-col"
+      className="fixed inset-0 z-[70] flex flex-col select-none"
+      style={{ backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})` }}
       role="dialog"
       aria-modal="true"
       aria-label="Image viewer"
     >
       {/* Top controls */}
-      <div className="safe-top flex items-center justify-between px-3 py-2.5 text-white shrink-0">
+      <div className="safe-top flex items-center justify-between px-3 py-2.5 text-white shrink-0 z-10">
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setZoomed((z) => !z)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 active:bg-white/25 text-xs font-medium"
-            aria-label={zoomed ? "Zoom out" : "Zoom in"}
-          >
-            {zoomed ? (
-              <>
-                <ZoomOut className="w-4 h-4" />
-                1x
-              </>
-            ) : (
-              <>
-                <ZoomIn className="w-4 h-4" />
-                2x
-              </>
-            )}
-          </button>
+          <div className="inline-flex items-center rounded-full bg-white/15 p-0.5">
+            <button
+              type="button"
+              onClick={handleZoomOut}
+              disabled={!isZoomed}
+              className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
+              aria-label="Zoom out"
+              title="Zoom out (-)"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                isZoomed
+                  ? handleReset()
+                  : zoomToPoint(DOUBLE_TAP_SCALE, undefined, undefined, true)
+              }
+              className="px-2 py-1 text-xs font-semibold tabular-nums min-w-[3.2rem] text-center"
+              aria-label={isZoomed ? "Reset zoom to 100%" : "Zoom to 250%"}
+              title={isZoomed ? "Reset zoom (0)" : "Zoom in"}
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              onClick={handleZoomIn}
+              disabled={scale >= MAX_SCALE - 0.05}
+              className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
+              aria-label="Zoom in"
+              title="Zoom in (+)"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+          </div>
+
+          {isZoomed && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="p-2 rounded-full bg-white/15 active:bg-white/25"
+              aria-label="Reset zoom"
+              title="Reset zoom (0)"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+          )}
+
           <a
             href={src}
             target="_blank"
@@ -75,28 +564,54 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
         </button>
       </div>
 
-      {/* Image viewport */}
+      {/* Interactive zoom & pan viewport */}
       <div
+        ref={viewportRef}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseUp}
+        onDoubleClick={handleDoubleClick}
         onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
+          if (e.target === e.currentTarget && !isZoomed && !mouseDragRef.current.moved) {
+            onClose();
+          }
+          mouseDragRef.current.moved = false;
         }}
-        className={`flex-1 safe-bottom flex p-4 ${
-          zoomed
-            ? "overflow-auto items-start justify-start"
-            : "overflow-hidden items-center justify-center"
+        className={`flex-1 safe-bottom relative overflow-hidden flex items-center justify-center p-3 touch-none ${
+          isZoomed
+            ? isInteracting
+              ? "cursor-grabbing"
+              : "cursor-grab"
+            : "cursor-zoom-in"
         }`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
+          ref={imgRef}
           src={src}
           alt=""
-          onClick={() => setZoomed((z) => !z)}
-          className={`rounded-lg transition-transform duration-200 cursor-zoom-in ${
-            zoomed
-              ? "max-w-none w-[180vw] sm:w-[140vw] cursor-zoom-out"
-              : "max-h-full max-w-full object-contain"
-          }`}
+          draggable={false}
+          style={{
+            transform: `translate3d(${tx}px, ${ty + dismissY}px, 0) scale(${scale})`,
+            transformOrigin: "center center",
+            transition: isInteracting
+              ? "none"
+              : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+          }}
+          className="max-h-full max-w-full object-contain rounded-lg will-change-transform"
         />
+
+        {/* Subtle zoom hint when at 1x */}
+        {!isZoomed && dismissY === 0 && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/55 text-white/75 text-[11px] font-medium whitespace-nowrap backdrop-blur-sm">
+            Pinch, scroll, or double-tap to zoom
+          </div>
+        )}
       </div>
     </div>
   );
