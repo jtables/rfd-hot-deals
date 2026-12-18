@@ -94,6 +94,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
   });
 
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const lastTouchTimeRef = useRef(0);
   const mouseDragRef = useRef<{
     active: boolean;
     startX: number;
@@ -354,6 +355,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     }
 
     function handleTouchEnd(e: TouchEvent) {
+      lastTouchTimeRef.current = Date.now();
       const g = gestureRef.current;
 
       // Transition smoothly from 2-finger pinch to 1-finger pan if one finger remains
@@ -505,6 +507,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
   if (!src) return null;
 
   function handleMouseDown(e: React.MouseEvent<HTMLDivElement>) {
+    if (Date.now() - lastTouchTimeRef.current < 500) return;
     if (e.button !== 0) return;
     if (transformRef.current.scale <= MIN_SCALE + 0.01) return;
     e.preventDefault();
@@ -543,6 +546,8 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
   }
 
   function handleDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
+    // Ignore synthetic double-click fired by mobile browsers right after a touch double-tap
+    if (Date.now() - lastTouchTimeRef.current < 500) return;
     if (transformRef.current.scale > MIN_SCALE + 0.1) {
       zoomToPoint(MIN_SCALE, undefined, undefined, true);
     } else {
