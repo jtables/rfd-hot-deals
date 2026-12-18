@@ -8,6 +8,13 @@ interface ImageLightboxProps {
   onClose: () => void;
 }
 
+interface SafariGestureEvent extends UIEvent {
+  scale: number;
+  rotation: number;
+  clientX: number;
+  clientY: number;
+}
+
 const MIN_SCALE = 1;
 const MAX_SCALE = 5;
 const DOUBLE_TAP_SCALE = 2.5;
@@ -17,13 +24,11 @@ function clamp(val: number, min: number, max: number) {
   return Math.min(max, Math.max(min, val));
 }
 
-function getTouchDistance(t1: React.Touch | Touch, t2: React.Touch | Touch) {
-  const dx = t1.clientX - t2.clientX;
-  const dy = t1.clientY - t2.clientY;
-  return Math.hypot(dx, dy);
+function getTouchDistance(t1: Touch, t2: Touch) {
+  return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
 }
 
-function getTouchMidpoint(t1: React.Touch | Touch, t2: React.Touch | Touch) {
+function getTouchMidpoint(t1: Touch, t2: Touch) {
   return {
     x: (t1.clientX + t2.clientX) / 2,
     y: (t1.clientY + t2.clientY) / 2,
@@ -39,10 +44,21 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  // Keep latest transform values in a ref for smooth gesture handlers
+  // Keep latest transform values in a ref synchronously for 60/120Hz gesture handlers
   const transformRef = useRef({ scale: 1, tx: 0, ty: 0 });
-  transformRef.current = { scale, tx, ty };
+
+  const applyTransform = useCallback(
+    (nextScale: number, nextTx: number, nextTy: number) => {
+      transformRef.current = { scale: nextScale, tx: nextTx, ty: nextTy };
+      setScale(nextScale);
+      setTx(nextTx);
+      setTy(nextTy);
+    },
+    []
+  );
 
   const gestureRef = useRef<{
     mode: "none" | "pan" | "pinch" | "dismiss";
@@ -70,6 +86,11 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     moved: false,
     startTime: 0,
     lastDismissY: 0,
+  });
+
+  const safariGestureRef = useRef<{ active: boolean; startScale: number }>({
+    active: false,
+    startScale: 1,
   });
 
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
@@ -126,9 +147,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
       setIsInteracting(!animate);
 
       if (nextScale <= MIN_SCALE + 0.01) {
-        setScale(MIN_SCALE);
-        setTx(0);
-        setTy(0);
+        applyTransform(MIN_SCALE, 0, 0);
         return;
       }
 
@@ -154,11 +173,9 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
       }
 
       const clamped = clampTranslation(nextTx, nextTy, nextScale);
-      setScale(nextScale);
-      setTx(clamped.tx);
-      setTy(clamped.ty);
+      applyTransform(nextScale, clamped.tx, clamped.ty);
     },
-    [clampTranslation]
+    [applyTransform, clampTranslation]
   );
 
   const handleZoomIn = useCallback(() => {
@@ -169,7 +186,8 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
 
   const handleZoomOut = useCallback(() => {
     const cur = transformRef.current.scale;
-    const prev = [...ZOOM_STEPS].reverse().find((s) => s < cur - 0.1) ?? MIN_SCALE;
+    const prev =
+      [...ZOOM_STEPS].reverse().find((s) => s < cur - 0.1) ?? MIN_SCALE;
     zoomToPoint(prev, undefined, undefined, true);
   }, [zoomToPoint]);
 
@@ -179,20 +197,20 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
 
   // Reset state whenever image source changes
   useEffect(() => {
-    setScale(1);
-    setTx(0);
-    setTy(0);
+    applyTransform(1, 0, 0);
     setDismissY(0);
     setIsInteracting(false);
     lastTapRef.current = null;
-  }, [src]);
+    gestureRef.current.mode = "none";
+    safariGestureRef.current.active = false;
+  }, [src, applyTransform]);
 
   // Keyboard shortcuts
   useEffect(() => {
     if (!src) return;
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        onClose();
+        onCloseRef.current();
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         handleZoomIn();
@@ -206,27 +224,271 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [src, onClose, handleZoomIn, handleZoomOut, handleReset]);
+  }, [src, handleZoomIn, handleZoomOut, handleReset]);
 
-  // Non-passive wheel listener for smooth mouse-wheel and trackpad pinch zoom
+  // Native non-passive touch, Safari gesture, and wheel listeners for reliable pinch-to-zoom on iOS/Android/macOS
   useEffect(() => {
     if (!src) return;
     const viewport = viewportRef.current;
     if (!viewport) return;
 
+    function handleTouchStart(e: TouchEvent) {
+      if (e.touches.length >= 2) {
+        // Prevent iOS Safari from hijacking the 2-finger pinch gesture
+        e.preventDefault();
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+        const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+        gestureRef.current = {
+          mode: "pinch",
+          startX: mid.x,
+          startY: mid.y,
+          startTx: curTx,
+          startTy: curTy,
+          startScale: curScale,
+          startDist: Math.max(1, dist),
+          startMidX: mid.x,
+          startMidY: mid.y,
+          moved: true,
+          startTime: Date.now(),
+          lastDismissY: 0,
+        };
+        setIsInteracting(true);
+        setDismissY(0);
+      } else if (e.touches.length === 1) {
+        const touch = e.touches[0];
+        const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+        gestureRef.current = {
+          mode: curScale > MIN_SCALE + 0.01 ? "pan" : "dismiss",
+          startX: touch.clientX,
+          startY: touch.clientY,
+          startTx: curTx,
+          startTy: curTy,
+          startScale: curScale,
+          startDist: 0,
+          startMidX: 0,
+          startMidY: 0,
+          moved: false,
+          startTime: Date.now(),
+          lastDismissY: 0,
+        };
+        setIsInteracting(true);
+      }
+    }
+
+    function handleTouchMove(e: TouchEvent) {
+      // Always prevent default scrolling / native zoom inside the lightbox viewport
+      e.preventDefault();
+      const g = gestureRef.current;
+
+      if (e.touches.length >= 2) {
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+
+        if (g.mode !== "pinch") {
+          const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+          g.mode = "pinch";
+          g.startTx = curTx;
+          g.startTy = curTy;
+          g.startScale = curScale;
+          g.startDist = Math.max(1, dist);
+          g.startMidX = mid.x;
+          g.startMidY = mid.y;
+          g.moved = true;
+          setDismissY(0);
+          return;
+        }
+
+        const nextScale = clamp(
+          g.startScale * (dist / g.startDist),
+          MIN_SCALE,
+          MAX_SCALE
+        );
+
+        let nextTx = g.startTx;
+        let nextTy = g.startTy;
+
+        if (viewport) {
+          const rect = viewport.getBoundingClientRect();
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const startDx = g.startMidX - cx;
+          const startDy = g.startMidY - cy;
+          const curDx = mid.x - cx;
+          const curDy = mid.y - cy;
+          const ratio = nextScale / g.startScale;
+
+          // Keep the initial pinch focal point tracking the current pinch midpoint
+          nextTx = curDx - (startDx - g.startTx) * ratio;
+          nextTy = curDy - (startDy - g.startTy) * ratio;
+        }
+
+        const clamped = clampTranslation(nextTx, nextTy, nextScale);
+        applyTransform(nextScale, clamped.tx, clamped.ty);
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const touch = e.touches[0];
+        const dx = touch.clientX - g.startX;
+        const dy = touch.clientY - g.startY;
+        if (Math.hypot(dx, dy) > 6) {
+          g.moved = true;
+        }
+
+        if (g.mode === "pan") {
+          const curScale = transformRef.current.scale;
+          const clamped = clampTranslation(
+            g.startTx + dx,
+            g.startTy + dy,
+            curScale
+          );
+          applyTransform(curScale, clamped.tx, clamped.ty);
+        } else if (g.mode === "dismiss") {
+          if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 0.8) {
+            g.lastDismissY = dy;
+            setDismissY(dy);
+          }
+        }
+      }
+    }
+
+    function handleTouchEnd(e: TouchEvent) {
+      const g = gestureRef.current;
+
+      // Transition smoothly from 2-finger pinch to 1-finger pan if one finger remains
+      if (e.touches.length === 1 && g.mode === "pinch") {
+        const touch = e.touches[0];
+        const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
+        g.mode = curScale > MIN_SCALE + 0.01 ? "pan" : "none";
+        g.startX = touch.clientX;
+        g.startY = touch.clientY;
+        g.startTx = curTx;
+        g.startTy = curTy;
+        g.moved = true;
+        return;
+      }
+
+      if (e.touches.length > 0) return;
+
+      setIsInteracting(false);
+
+      // Handle swipe-down to close at 1x
+      if (g.mode === "dismiss" && g.lastDismissY > 0) {
+        const elapsed = Math.max(1, Date.now() - g.startTime);
+        const velocity = g.lastDismissY / elapsed;
+        if (g.lastDismissY > 110 || (velocity > 0.45 && g.lastDismissY > 45)) {
+          g.mode = "none";
+          g.lastDismissY = 0;
+          setDismissY(0);
+          onCloseRef.current();
+          return;
+        }
+        setDismissY(0);
+      }
+
+      // Snap back cleanly if barely zoomed
+      if (transformRef.current.scale < 1.05) {
+        applyTransform(MIN_SCALE, 0, 0);
+      }
+
+      // Detect double-tap to zoom in/out on the tapped spot
+      if (!g.moved && e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0];
+        const now = Date.now();
+        const prev = lastTapRef.current;
+        if (
+          prev &&
+          now - prev.time < 300 &&
+          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 40
+        ) {
+          e.preventDefault();
+          lastTapRef.current = null;
+          if (transformRef.current.scale > MIN_SCALE + 0.1) {
+            zoomToPoint(MIN_SCALE, undefined, undefined, true);
+          } else {
+            zoomToPoint(DOUBLE_TAP_SCALE, touch.clientX, touch.clientY, true);
+          }
+        } else {
+          lastTapRef.current = {
+            time: now,
+            x: touch.clientX,
+            y: touch.clientY,
+          };
+        }
+      }
+
+      g.mode = "none";
+      g.lastDismissY = 0;
+    }
+
     function handleWheel(e: WheelEvent) {
       e.preventDefault();
       const { scale: curScale } = transformRef.current;
-      // Trackpad pinch sets ctrlKey=true with smaller deltaY; mouse wheel uses larger deltaY
       const intensity = e.ctrlKey ? 0.012 : 0.0025;
       const factor = Math.exp(-e.deltaY * intensity);
       const nextScale = clamp(curScale * factor, MIN_SCALE, MAX_SCALE);
       zoomToPoint(nextScale, e.clientX, e.clientY, false);
     }
 
+    // Prevent Safari's native page pinch gesture (iOS & macOS Safari)
+    // and support macOS Safari trackpad pinch via gesturechange.scale
+    function handleGestureStart(e: Event) {
+      e.preventDefault();
+      if (gestureRef.current.mode === "none") {
+        safariGestureRef.current = {
+          active: true,
+          startScale: transformRef.current.scale,
+        };
+      }
+    }
+
+    function handleGestureChange(e: Event) {
+      e.preventDefault();
+      if (safariGestureRef.current.active && gestureRef.current.mode === "none") {
+        const ge = e as SafariGestureEvent;
+        if (typeof ge.scale === "number") {
+          const nextScale = clamp(
+            safariGestureRef.current.startScale * ge.scale,
+            MIN_SCALE,
+            MAX_SCALE
+          );
+          zoomToPoint(nextScale, ge.clientX, ge.clientY, false);
+        }
+      }
+    }
+
+    function handleGestureEnd(e: Event) {
+      e.preventDefault();
+      if (safariGestureRef.current.active) {
+        safariGestureRef.current.active = false;
+        setIsInteracting(false);
+        if (transformRef.current.scale < 1.05) {
+          applyTransform(MIN_SCALE, 0, 0);
+        }
+      }
+    }
+
+    viewport.addEventListener("touchstart", handleTouchStart, { passive: false });
+    viewport.addEventListener("touchmove", handleTouchMove, { passive: false });
+    viewport.addEventListener("touchend", handleTouchEnd, { passive: false });
+    viewport.addEventListener("touchcancel", handleTouchEnd, { passive: false });
     viewport.addEventListener("wheel", handleWheel, { passive: false });
-    return () => viewport.removeEventListener("wheel", handleWheel);
-  }, [src, zoomToPoint]);
+    document.addEventListener("gesturestart", handleGestureStart, { passive: false });
+    document.addEventListener("gesturechange", handleGestureChange, { passive: false });
+    document.addEventListener("gestureend", handleGestureEnd, { passive: false });
+
+    return () => {
+      viewport.removeEventListener("touchstart", handleTouchStart);
+      viewport.removeEventListener("touchmove", handleTouchMove);
+      viewport.removeEventListener("touchend", handleTouchEnd);
+      viewport.removeEventListener("touchcancel", handleTouchEnd);
+      viewport.removeEventListener("wheel", handleWheel);
+      document.removeEventListener("gesturestart", handleGestureStart);
+      document.removeEventListener("gesturechange", handleGestureChange);
+      document.removeEventListener("gestureend", handleGestureEnd);
+    };
+  }, [src, applyTransform, clampTranslation, zoomToPoint]);
 
   // Re-clamp pan if window resizes while zoomed
   useEffect(() => {
@@ -234,205 +496,13 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     function handleResize() {
       const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
       const clamped = clampTranslation(curTx, curTy, curScale);
-      setTx(clamped.tx);
-      setTy(clamped.ty);
+      applyTransform(curScale, clamped.tx, clamped.ty);
     }
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [src, clampTranslation]);
+  }, [src, applyTransform, clampTranslation]);
 
   if (!src) return null;
-
-  function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
-    if (e.touches.length === 2) {
-      const dist = getTouchDistance(e.touches[0], e.touches[1]);
-      const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
-      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
-      gestureRef.current = {
-        mode: "pinch",
-        startX: mid.x,
-        startY: mid.y,
-        startTx: curTx,
-        startTy: curTy,
-        startScale: curScale,
-        startDist: Math.max(1, dist),
-        startMidX: mid.x,
-        startMidY: mid.y,
-        moved: true,
-        startTime: Date.now(),
-        lastDismissY: 0,
-      };
-      setIsInteracting(true);
-      setDismissY(0);
-    } else if (e.touches.length === 1) {
-      const touch = e.touches[0];
-      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
-      gestureRef.current = {
-        mode: curScale > MIN_SCALE + 0.01 ? "pan" : "dismiss",
-        startX: touch.clientX,
-        startY: touch.clientY,
-        startTx: curTx,
-        startTy: curTy,
-        startScale: curScale,
-        startDist: 0,
-        startMidX: 0,
-        startMidY: 0,
-        moved: false,
-        startTime: Date.now(),
-        lastDismissY: 0,
-      };
-      setIsInteracting(true);
-    }
-  }
-
-  function handleTouchMove(e: React.TouchEvent<HTMLDivElement>) {
-    const g = gestureRef.current;
-
-    if (e.touches.length === 2) {
-      if (g.mode !== "pinch") {
-        const dist = getTouchDistance(e.touches[0], e.touches[1]);
-        const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
-        const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
-        g.mode = "pinch";
-        g.startTx = curTx;
-        g.startTy = curTy;
-        g.startScale = curScale;
-        g.startDist = Math.max(1, dist);
-        g.startMidX = mid.x;
-        g.startMidY = mid.y;
-        g.moved = true;
-        setDismissY(0);
-        return;
-      }
-
-      const dist = getTouchDistance(e.touches[0], e.touches[1]);
-      const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
-      const nextScale = clamp(
-        g.startScale * (dist / g.startDist),
-        MIN_SCALE,
-        MAX_SCALE
-      );
-
-      const viewport = viewportRef.current;
-      let nextTx = g.startTx;
-      let nextTy = g.startTy;
-
-      if (viewport) {
-        const rect = viewport.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        const startDx = g.startMidX - cx;
-        const startDy = g.startMidY - cy;
-        const curDx = mid.x - cx;
-        const curDy = mid.y - cy;
-        const ratio = nextScale / g.startScale;
-
-        // Keep the initial pinch focal point tracking the current pinch midpoint
-        nextTx = curDx - (startDx - g.startTx) * ratio;
-        nextTy = curDy - (startDy - g.startTy) * ratio;
-      }
-
-      const clamped = clampTranslation(nextTx, nextTy, nextScale);
-      setScale(nextScale);
-      setTx(clamped.tx);
-      setTy(clamped.ty);
-      return;
-    }
-
-    if (e.touches.length === 1) {
-      const touch = e.touches[0];
-      const dx = touch.clientX - g.startX;
-      const dy = touch.clientY - g.startY;
-      if (Math.hypot(dx, dy) > 6) {
-        g.moved = true;
-      }
-
-      if (g.mode === "pan") {
-        const clamped = clampTranslation(
-          g.startTx + dx,
-          g.startTy + dy,
-          transformRef.current.scale
-        );
-        setTx(clamped.tx);
-        setTy(clamped.ty);
-      } else if (g.mode === "dismiss") {
-        if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 0.8) {
-          g.lastDismissY = dy;
-          setDismissY(dy);
-        }
-      }
-    }
-  }
-
-  function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
-    const g = gestureRef.current;
-
-    // Transition smoothly from 2-finger pinch to 1-finger pan if one finger remains
-    if (e.touches.length === 1 && g.mode === "pinch") {
-      const touch = e.touches[0];
-      const { scale: curScale, tx: curTx, ty: curTy } = transformRef.current;
-      g.mode = curScale > MIN_SCALE + 0.01 ? "pan" : "none";
-      g.startX = touch.clientX;
-      g.startY = touch.clientY;
-      g.startTx = curTx;
-      g.startTy = curTy;
-      g.moved = true;
-      return;
-    }
-
-    if (e.touches.length > 0) return;
-
-    setIsInteracting(false);
-
-    // Handle swipe-down to close at 1x
-    if (g.mode === "dismiss" && g.lastDismissY > 0) {
-      const elapsed = Math.max(1, Date.now() - g.startTime);
-      const velocity = g.lastDismissY / elapsed;
-      if (g.lastDismissY > 110 || (velocity > 0.45 && g.lastDismissY > 45)) {
-        g.mode = "none";
-        g.lastDismissY = 0;
-        setDismissY(0);
-        onClose();
-        return;
-      }
-      setDismissY(0);
-    }
-
-    // Snap back cleanly if barely zoomed
-    if (transformRef.current.scale < 1.05) {
-      setScale(MIN_SCALE);
-      setTx(0);
-      setTy(0);
-    }
-
-    // Detect double-tap to zoom in/out on the tapped spot
-    if (!g.moved && e.changedTouches.length === 1) {
-      const touch = e.changedTouches[0];
-      const now = Date.now();
-      const prev = lastTapRef.current;
-      if (
-        prev &&
-        now - prev.time < 300 &&
-        Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 40
-      ) {
-        lastTapRef.current = null;
-        if (transformRef.current.scale > MIN_SCALE + 0.1) {
-          zoomToPoint(MIN_SCALE, undefined, undefined, true);
-        } else {
-          zoomToPoint(DOUBLE_TAP_SCALE, touch.clientX, touch.clientY, true);
-        }
-      } else {
-        lastTapRef.current = {
-          time: now,
-          x: touch.clientX,
-          y: touch.clientY,
-        };
-      }
-    }
-
-    g.mode = "none";
-    g.lastDismissY = 0;
-  }
 
   function handleMouseDown(e: React.MouseEvent<HTMLDivElement>) {
     if (e.button !== 0) return;
@@ -457,13 +527,13 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     if (Math.hypot(dx, dy) > 4) {
       drag.moved = true;
     }
+    const curScale = transformRef.current.scale;
     const clamped = clampTranslation(
       drag.startTx + dx,
       drag.startTy + dy,
-      transformRef.current.scale
+      curScale
     );
-    setTx(clamped.tx);
-    setTy(clamped.ty);
+    applyTransform(curScale, clamped.tx, clamped.ty);
   }
 
   function handleMouseUp() {
@@ -567,17 +637,17 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
       {/* Interactive zoom & pan viewport */}
       <div
         ref={viewportRef}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
         onDoubleClick={handleDoubleClick}
         onClick={(e) => {
-          if (e.target === e.currentTarget && !isZoomed && !mouseDragRef.current.moved) {
+          if (
+            e.target === e.currentTarget &&
+            !isZoomed &&
+            !mouseDragRef.current.moved
+          ) {
             onClose();
           }
           mouseDragRef.current.moved = false;
