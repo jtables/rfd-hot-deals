@@ -17,7 +17,7 @@ interface SafariGestureEvent extends UIEvent {
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 5;
-const DOUBLE_TAP_SCALE = 2.5;
+const QUICK_ZOOM_SCALE = 2.5;
 const ZOOM_STEPS = [1, 1.75, 2.5, 3.5, 5];
 
 function clamp(val: number, min: number, max: number) {
@@ -93,7 +93,6 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     startScale: 1,
   });
 
-  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const lastTouchTimeRef = useRef(0);
   const mouseDragRef = useRef<{
     active: boolean;
@@ -201,7 +200,6 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     applyTransform(1, 0, 0);
     setDismissY(0);
     setIsInteracting(false);
-    lastTapRef.current = null;
     gestureRef.current.mode = "none";
     safariGestureRef.current.active = false;
   }, [src, applyTransform]);
@@ -394,32 +392,6 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
         applyTransform(MIN_SCALE, 0, 0);
       }
 
-      // Detect double-tap to zoom in/out on the tapped spot
-      if (!g.moved && e.changedTouches.length === 1) {
-        const touch = e.changedTouches[0];
-        const now = Date.now();
-        const prev = lastTapRef.current;
-        if (
-          prev &&
-          now - prev.time < 300 &&
-          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 40
-        ) {
-          e.preventDefault();
-          lastTapRef.current = null;
-          if (transformRef.current.scale > MIN_SCALE + 0.1) {
-            zoomToPoint(MIN_SCALE, undefined, undefined, true);
-          } else {
-            zoomToPoint(DOUBLE_TAP_SCALE, touch.clientX, touch.clientY, true);
-          }
-        } else {
-          lastTapRef.current = {
-            time: now,
-            x: touch.clientX,
-            y: touch.clientY,
-          };
-        }
-      }
-
       g.mode = "none";
       g.lastDismissY = 0;
     }
@@ -545,16 +517,6 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
     setIsInteracting(false);
   }
 
-  function handleDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
-    // Ignore synthetic double-click fired by mobile browsers right after a touch double-tap
-    if (Date.now() - lastTouchTimeRef.current < 500) return;
-    if (transformRef.current.scale > MIN_SCALE + 0.1) {
-      zoomToPoint(MIN_SCALE, undefined, undefined, true);
-    } else {
-      zoomToPoint(DOUBLE_TAP_SCALE, e.clientX, e.clientY, true);
-    }
-  }
-
   const isZoomed = scale > MIN_SCALE + 0.05;
   const zoomPercent = Math.round(scale * 100);
   const backdropOpacity = Math.max(0.25, 0.95 * (1 - dismissY / 380));
@@ -586,7 +548,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
               onClick={() =>
                 isZoomed
                   ? handleReset()
-                  : zoomToPoint(DOUBLE_TAP_SCALE, undefined, undefined, true)
+                  : zoomToPoint(QUICK_ZOOM_SCALE, undefined, undefined, true)
               }
               className="px-2 py-1 text-xs font-semibold tabular-nums min-w-[3.2rem] text-center"
               aria-label={isZoomed ? "Reset zoom to 100%" : "Zoom to 250%"}
@@ -646,7 +608,6 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        onDoubleClick={handleDoubleClick}
         onClick={(e) => {
           if (
             e.target === e.currentTarget &&
@@ -684,7 +645,7 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
         {/* Subtle zoom hint when at 1x */}
         {!isZoomed && dismissY === 0 && (
           <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/55 text-white/75 text-[11px] font-medium whitespace-nowrap backdrop-blur-sm">
-            Pinch, scroll, or double-tap to zoom
+            Pinch or scroll to zoom
           </div>
         )}
       </div>
