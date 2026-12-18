@@ -339,7 +339,9 @@ function sanitizePostHtml(html: string): string {
     .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
     .replace(/\son\w+="[^"]*"/gi, "")
     .replace(/\son\w+='[^']*'/gi, "")
-    .replace(/javascript:/gi, "");
+    .replace(/javascript:/gi, "")
+    .replace(/(src=["'])\/\/([^"']+["'])/gi, "$1https://$2")
+    .replace(/(src=["'])\/([^/"'][^"']*["'])/gi, `$1${RFD_WEB_BASE}/$2`);
 }
 
 export async function getDealPosts(

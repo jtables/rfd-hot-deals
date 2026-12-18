@@ -155,6 +155,14 @@ export function DealDetailView({
     const target = e.target as HTMLElement | null;
     if (target && target.tagName === "IMG") {
       const img = target as HTMLImageElement;
+      if (
+        img.classList.contains("emoji") ||
+        img.classList.contains("smilies") ||
+        img.src.includes("twemoji") ||
+        img.src.includes("/smilies/")
+      ) {
+        return;
+      }
       if (img.src) {
         e.preventDefault();
         e.stopPropagation();
