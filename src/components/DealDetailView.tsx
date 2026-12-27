@@ -47,6 +47,7 @@ export function DealDetailView({
   onPageVisited,
   onClose,
 }: DealDetailViewProps) {
+  const [activeDeal, setActiveDeal] = useState<DealItem>(deal);
   const [posts, setPosts] = useState<DealPost[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -80,17 +81,35 @@ export function DealDetailView({
   });
 
   useEffect(() => {
+    setActiveDeal(deal);
     setPage(1);
     setDismissedResume(false);
-  }, [deal.id]);
+  }, [deal]);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
 
+    // Search results omit full offer metadata (dealUrl, price, votes, coverImage);
+    // hydrate the topic alongside page 1 posts in a single parallel round-trip.
+    const needsTopicHydration =
+      page === 1 &&
+      !deal.dealUrl &&
+      !deal.price &&
+      !deal.coverImage &&
+      deal.votesUp === 0 &&
+      deal.votesDown === 0;
+
     const cached = getCachedPosts(deal.id, page);
-    if (cached) {
+    if (cached && (!needsTopicHydration || cached.topic !== undefined)) {
       setPosts(cached.posts);
+      if (cached.topic) {
+        setActiveDeal((prev) => ({
+          ...prev,
+          ...cached.topic,
+          dealer: cached.topic?.dealer || prev.dealer,
+        }));
+      }
       const nextTotal = Math.max(1, cached.totalPages);
       setTotalPages(nextTotal);
       setLoading(false);
@@ -103,10 +122,17 @@ export function DealDetailView({
     }
 
     setLoading(true);
-    fetchPostsCached(deal.id, page)
+    fetchPostsCached(deal.id, page, { includeTopic: needsTopicHydration })
       .then((data) => {
         if (cancelled) return;
         setPosts(data.posts);
+        if (data.topic) {
+          setActiveDeal((prev) => ({
+            ...prev,
+            ...data.topic,
+            dealer: data.topic?.dealer || prev.dealer,
+          }));
+        }
         const nextTotal = Math.max(1, data.totalPages);
         setTotalPages(nextTotal);
         scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -126,7 +152,7 @@ export function DealDetailView({
     return () => {
       cancelled = true;
     };
-  }, [deal.id, deal.totalReplies, page]);
+  }, [deal.id, deal.totalReplies, deal.dealUrl, deal.price, deal.coverImage, deal.votesUp, deal.votesDown, page]);
 
   async function handleShare() {
     const shareData = {
@@ -258,11 +284,11 @@ export function DealDetailView({
     moveSwipe(e.clientX, e.clientY);
   }
 
-  const scoreLabel = deal.score > 0 ? `+${deal.score}` : String(deal.score);
+  const scoreLabel = activeDeal.score > 0 ? `+${activeDeal.score}` : String(activeDeal.score);
   const scoreBadgeClass =
-    deal.score > 0
+    activeDeal.score > 0
       ? "bg-emerald-500/20 text-emerald-100"
-      : deal.score < 0
+      : activeDeal.score < 0
       ? "bg-black/30 text-red-200"
       : "bg-white/20 text-white";
 
@@ -325,7 +351,7 @@ export function DealDetailView({
               {onToggleSave && (
                 <button
                   type="button"
-                  onClick={() => onToggleSave(deal)}
+                  onClick={() => onToggleSave(activeDeal)}
                   className={`p-1.5 rounded-lg active:bg-white/25 transition-colors ${
                     isSaved ? "bg-white/25 text-amber-200" : "bg-white/15 text-white"
                   }`}
@@ -393,44 +419,44 @@ export function DealDetailView({
             {/* Deal header summary */}
             <div className="bg-white dark:bg-[#1a1a1d] p-4 border-b border-zinc-200 dark:border-zinc-800">
               <div className="flex flex-wrap items-center gap-1.5 mb-2">
-                {deal.dealer && (
+                {activeDeal.dealer && (
                   <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-600/10 text-[#d32f2f] dark:bg-red-500/15 dark:text-red-400">
-                    {deal.dealer}
+                    {activeDeal.dealer}
                   </span>
                 )}
-                {(deal.price || deal.saleInfo) && (
+                {(activeDeal.price || activeDeal.saleInfo) && (
                   <span className="px-2 py-0.5 rounded text-xs font-bold bg-emerald-600/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
-                    {deal.price || deal.saleInfo}
+                    {activeDeal.price || activeDeal.saleInfo}
                   </span>
                 )}
                 <span className="text-xs text-zinc-500 dark:text-zinc-400 ml-auto">
-                  {deal.categoryName}
+                  {activeDeal.categoryName}
                 </span>
               </div>
 
               <h1 className="text-lg font-bold leading-snug text-zinc-900 dark:text-zinc-50">
-                {deal.title}
+                {activeDeal.title}
               </h1>
 
               <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs text-zinc-500 dark:text-zinc-400">
                 <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
                   <ThumbsUp className="w-3.5 h-3.5" />
-                  {deal.votesUp}
+                  {activeDeal.votesUp}
                 </span>
                 <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
                   <ThumbsDown className="w-3.5 h-3.5" />
-                  {deal.votesDown}
+                  {activeDeal.votesDown}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <MessageSquare className="w-3.5 h-3.5" />
-                  {deal.totalReplies.toLocaleString()} replies
+                  {activeDeal.totalReplies.toLocaleString()} replies
                 </span>
-                <span>Posted {formatRelativeTime(deal.postTime)} ago</span>
+                <span>Posted {formatRelativeTime(activeDeal.postTime)} ago</span>
               </div>
 
-              {deal.dealUrl && (
+              {activeDeal.dealUrl && (
                 <a
-                  href={deal.dealUrl}
+                  href={activeDeal.dealUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mt-3.5 w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#d32f2f] active:bg-[#b71c1c] text-white font-semibold text-sm shadow-sm"
@@ -563,16 +589,16 @@ export function DealDetailView({
                       {page === 1 &&
                         idx === 0 &&
                         post.number === 1 &&
-                        deal.coverImage && (
+                        activeDeal.coverImage && (
                           <button
                             type="button"
-                            onClick={() => setLightboxSrc(deal.coverImage)}
+                            onClick={() => setLightboxSrc(activeDeal.coverImage)}
                             className="relative group block w-full mb-3 text-left cursor-zoom-in rounded-lg overflow-hidden"
                             aria-label="Zoom deal image"
                           >
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img
-                              src={deal.coverImage}
+                              src={activeDeal.coverImage}
                               alt=""
                               className="w-full max-h-72 object-contain rounded-lg bg-zinc-100 dark:bg-zinc-800"
                             />

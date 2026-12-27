@@ -75,9 +75,11 @@ export interface DealsResponse {
   deals: DealItem[];
   page: number;
   totalPages: number | null;
+  totalResults?: number | null;
   hasMore: boolean;
   sort: SortOption;
   categoryId: number;
+  forumId?: number;
   query: string;
   fetchedAt: string;
 }
@@ -87,6 +89,7 @@ export interface DealDetailResponse {
   page: number;
   totalPages: number;
   posts: DealPost[];
+  topic?: DealItem | null;
 }
 
 const RFD_API_BASE = "https://forums.redflagdeals.com/api";
@@ -100,7 +103,9 @@ const REQUEST_HEADERS: HeadersInit = {
 
 interface RawRfdTopic {
   topic_id: number;
+  forum_id?: number;
   title?: string;
+  slug?: string;
   type?: number;
   post_time?: string;
   last_post_time?: string;
@@ -113,23 +118,29 @@ interface RawRfdTopic {
   web_path?: string;
   offer?: {
     category_id?: number;
-    dealer_name?: string;
-    url?: string;
-    price?: string;
-    original_price?: string;
-    sale_info?: string;
-    savings?: string;
+    dealer_name?: string | null;
+    url?: string | null;
+    price?: string | null;
+    original_price?: string | null;
+    sale_info?: string | null;
+    savings?: string | null;
     expires_at?: string | null;
   } | null;
 }
 
 interface RawRfdTopicsResponse {
   pager?: {
+    total?: number;
     page?: number;
     per_page?: number;
     total_on_page?: number;
+    total_pages?: number;
   };
   topics?: RawRfdTopic[];
+}
+
+interface RawRfdSingleTopicResponse {
+  topic?: RawRfdTopic;
 }
 
 interface RawRfdPost {
@@ -160,20 +171,97 @@ interface RawRfdPostsResponse {
   users?: Record<string, RawRfdUser> | RawRfdUser[];
 }
 
+const SLUG_STOP_WORDS = new Set([
+  "the", "a", "an", "for", "of", "in", "on", "to", "at", "with", "and", "or",
+  "is", "are", "was", "by", "from", "off", "up", "as", "be", "it", "this", "that", "your",
+]);
+
+const DEALER_ACRONYMS = new Set([
+  "ikea", "pc", "hp", "lg", "td", "rbc", "bmo", "cibc", "amex", "eb", "bb",
+  "hd", "cc", "me", "sdm", "kfc", "ups", "usps", "ymca", "svp", "msi", "amd",
+  "ymmv", "gta", "bc", "ab", "qc", "nb", "ns", "nl", "sk", "mb", "lcbo", "saq",
+]);
+
+/**
+ * RFD's `/api/search/topics` returns null `offer.dealer_name`, but embeds the
+ * retailer prefix at the start of `slug` (e.g. `costco-cat-unisex-beanie`).
+ * Align title tokens against `slug` to recover a clean dealer label with zero extra requests.
+ */
+function inferDealerFromSlug(title: string, slug?: string): string {
+  if (!slug) return "";
+  const titleWords = title
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const significantTitle = titleWords.filter((w) => !SLUG_STOP_WORDS.has(w));
+  const target = significantTitle.length > 0 ? significantTitle : titleWords;
+  const slugParts = slug.toLowerCase().split("-").filter(Boolean);
+  if (slugParts.length === 0 || target.length === 0) return "";
+
+  const maxPrefix = Math.min(slugParts.length, 8);
+  let bestIdx = -1;
+  let bestScore = -1;
+
+  for (let i = 0; i < maxPrefix; i++) {
+    if (slugParts[i] !== target[0] && slugParts[i] !== titleWords[0]) continue;
+    let score = 1;
+    let si = i + 1;
+    for (let ti = 1; ti < Math.min(target.length, 6) && si < slugParts.length; ti++) {
+      let found = -1;
+      for (let look = si; look < Math.min(si + 3, slugParts.length); look++) {
+        if (slugParts[look] === target[ti]) {
+          found = look;
+          break;
+        }
+      }
+      if (found !== -1) {
+        score += 2;
+        si = found + 1;
+      }
+    }
+    if (score > bestScore || (score === bestScore && i > bestIdx)) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx <= 0) return "";
+  const dealerTokens = slugParts.slice(0, bestIdx);
+  const formatted: string[] = [];
+  for (const t of dealerTokens) {
+    if (
+      (t === "ca" || t === "com" || t === "org" || t === "net") &&
+      formatted.length > 0
+    ) {
+      formatted[formatted.length - 1] += `.${t}`;
+    } else if (DEALER_ACRONYMS.has(t)) {
+      formatted.push(t.toUpperCase());
+    } else {
+      formatted.push(t.charAt(0).toUpperCase() + t.slice(1));
+    }
+  }
+  return formatted.join(" ");
+}
+
 function normalizeTopic(raw: RawRfdTopic): DealItem {
-  const categoryId = raw.offer?.category_id ?? null;
+  const rawCategoryId = raw.offer?.category_id ?? null;
+  const categoryId = rawCategoryId && rawCategoryId > 0 ? rawCategoryId : null;
   const webPath = raw.web_path || `/topics/${raw.topic_id}/`;
+  const title = decodeHtmlEntities(raw.title || "Untitled Deal");
+  const rawDealer = decodeHtmlEntities(raw.offer?.dealer_name || "");
+  const dealer = rawDealer || inferDealerFromSlug(title, raw.slug);
 
   return {
     id: raw.topic_id,
-    title: decodeHtmlEntities(raw.title || "Untitled Deal"),
-    dealer: decodeHtmlEntities(raw.offer?.dealer_name || ""),
+    title,
+    dealer,
     price: raw.offer?.price || "",
     originalPrice: raw.offer?.original_price || "",
     saleInfo: raw.offer?.sale_info || "",
     savings: raw.offer?.savings || "",
     categoryId,
-    categoryName: categoryId ? CATEGORY_MAP.get(categoryId) || "Other" : "General",
+    categoryName: categoryId ? CATEGORY_MAP.get(categoryId) || "Other" : "Hot Deal",
     score: typeof raw.score === "number" ? raw.score : 0,
     votesUp: raw.votes?.total_up ?? 0,
     votesDown: raw.votes?.total_down ?? 0,
@@ -216,10 +304,11 @@ function hotScore(deal: DealItem): number {
 async function fetchRfdPage(
   page: number,
   perPage: number,
-  categoryId?: number
+  categoryId?: number,
+  forumId = 9
 ): Promise<RawRfdTopicsResponse> {
   const params = new URLSearchParams({
-    forum_id: "9",
+    forum_id: String(forumId),
     per_page: String(perPage),
     page: String(page),
   });
@@ -239,26 +328,186 @@ async function fetchRfdPage(
   return (await res.json()) as RawRfdTopicsResponse;
 }
 
+/**
+ * Native RFD full-text topic search scoped to the active forum (Hot Deals = 9 by default).
+ * RFD requires `per_page` to be strictly between 6 and 39, and `forum_id[]` as an array param.
+ */
+async function fetchRfdSearchPage(
+  query: string,
+  page: number,
+  perPage: number,
+  forumId = 9
+): Promise<RawRfdTopicsResponse> {
+  const clampedPerPage = Math.min(39, Math.max(6, perPage));
+  const params = new URLSearchParams({
+    text: query,
+    per_page: String(clampedPerPage),
+    page: String(page),
+  });
+  if (forumId > 0) {
+    params.append("forum_id[]", String(forumId));
+  }
+
+  const res = await fetch(
+    `${RFD_API_BASE}/search/topics?${params.toString()}`,
+    {
+      headers: REQUEST_HEADERS,
+      next: { revalidate: 30 },
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(`RFD Search API returned ${res.status}`);
+  }
+
+  return (await res.json()) as RawRfdTopicsResponse;
+}
+
+export async function fetchTopicDetail(topicId: number): Promise<DealItem | null> {
+  try {
+    const res = await fetch(`${RFD_API_BASE}/topics/${topicId}`, {
+      headers: REQUEST_HEADERS,
+      next: { revalidate: 60 },
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as RawRfdSingleTopicResponse;
+    if (!raw.topic) return null;
+    return normalizeTopic(raw.topic);
+  } catch {
+    return null;
+  }
+}
+
+function sortDeals(deals: DealItem[], sort: SortOption): void {
+  if (sort === "hot") {
+    deals.sort((a, b) => hotScore(b) - hotScore(a));
+  } else if (sort === "votes") {
+    deals.sort((a, b) => b.score - a.score || b.totalReplies - a.totalReplies);
+  } else if (sort === "replies") {
+    deals.sort((a, b) => b.totalReplies - a.totalReplies || b.score - a.score);
+  } else {
+    deals.sort(
+      (a, b) => new Date(b.postTime).getTime() - new Date(a.postTime).getTime()
+    );
+  }
+}
+
 export async function getHotDeals(options: {
   page?: number;
   sort?: SortOption;
   categoryId?: number;
+  forumId?: number;
   query?: string;
   hideSticky?: boolean;
 }): Promise<DealsResponse> {
   const page = Math.max(1, options.page || 1);
   const sort: SortOption = options.sort || "newest";
   const categoryId = options.categoryId || 0;
+  const forumId = options.forumId && options.forumId > 0 ? options.forumId : 9;
   const query = (options.query || "").trim();
   const hideSticky = options.hideSticky ?? true;
 
-  const needsAggregation = sort !== "newest" || query.length > 0;
   let deals: DealItem[] = [];
   let hasMore = true;
   let totalPages: number | null = null;
+  let totalResults: number | null = null;
 
-  if (!needsAggregation) {
-    const raw = await fetchRfdPage(page, 20, categoryId);
+  if (query.length > 0) {
+    // RFD's full-text search ignores queries whose words are all < 3 chars (e.g. "TV", "LG").
+    // Fall back to filtering recent pages only when no token has >= 3 characters.
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const canUseServerSearch = terms.some((t) => t.length >= 3);
+
+    if (canUseServerSearch) {
+      if (sort === "newest") {
+        const perPage = 25;
+        const raw = await fetchRfdSearchPage(query, page, perPage, forumId);
+        deals = (raw.topics || []).map(normalizeTopic);
+        if (hideSticky) {
+          deals = deals.filter((d) => !d.isSticky);
+        }
+        totalResults =
+          typeof raw.pager?.total === "number" && raw.pager.total >= 0
+            ? raw.pager.total
+            : deals.length;
+        totalPages =
+          typeof raw.pager?.total_pages === "number" && raw.pager.total_pages >= 0
+            ? raw.pager.total_pages
+            : deals.length > 0
+            ? page
+            : 0;
+        hasMore = totalPages > 0 ? page < totalPages : false;
+      } else {
+        // RFD's search API always orders by recency; fetch up to 3 deep search pages
+        // (up to 117 matching threads across the forum archive) in parallel to rank cleanly.
+        const results = await Promise.allSettled(
+          [1, 2, 3].map((p) => fetchRfdSearchPage(query, p, 39, forumId))
+        );
+
+        const seen = new Set<number>();
+        for (const r of results) {
+          if (r.status === "fulfilled") {
+            if (
+              totalResults === null &&
+              typeof r.value.pager?.total === "number" &&
+              r.value.pager.total >= 0
+            ) {
+              totalResults = r.value.pager.total;
+            }
+            for (const rawTopic of r.value.topics || []) {
+              if (!seen.has(rawTopic.topic_id)) {
+                seen.add(rawTopic.topic_id);
+                deals.push(normalizeTopic(rawTopic));
+              }
+            }
+          }
+        }
+
+        if (hideSticky) {
+          deals = deals.filter((d) => !d.isSticky);
+        }
+
+        sortDeals(deals, sort);
+
+        const pageSize = 25;
+        totalPages = Math.max(1, Math.ceil(deals.length / pageSize));
+        const start = (page - 1) * pageSize;
+        hasMore = start + pageSize < deals.length;
+        deals = deals.slice(start, start + pageSize);
+      }
+    } else {
+      // Fallback for 1–2 char searches (e.g. "TV", "LG", "HP")
+      const results = await Promise.allSettled(
+        [1, 2, 3, 4].map((p) => fetchRfdPage(p, 30, categoryId, forumId))
+      );
+      const seen = new Set<number>();
+      for (const r of results) {
+        if (r.status === "fulfilled" && r.value.topics) {
+          for (const rawTopic of r.value.topics) {
+            if (!seen.has(rawTopic.topic_id)) {
+              seen.add(rawTopic.topic_id);
+              deals.push(normalizeTopic(rawTopic));
+            }
+          }
+        }
+      }
+      if (hideSticky) {
+        deals = deals.filter((d) => !d.isSticky);
+      }
+      deals = deals.filter((d) => {
+        const haystack = `${d.title} ${d.dealer} ${d.categoryName} ${d.saleInfo} ${d.price}`.toLowerCase();
+        return terms.every((t) => haystack.includes(t));
+      });
+      sortDeals(deals, sort);
+      totalResults = deals.length;
+      const pageSize = 25;
+      totalPages = Math.max(1, Math.ceil(deals.length / pageSize));
+      const start = (page - 1) * pageSize;
+      hasMore = start + pageSize < deals.length;
+      deals = deals.slice(start, start + pageSize);
+    }
+  } else if (sort === "newest") {
+    const raw = await fetchRfdPage(page, 20, categoryId, forumId);
     deals = (raw.topics || []).map(normalizeTopic);
     if (hideSticky) {
       deals = deals.filter((d) => !d.isSticky);
@@ -266,11 +515,10 @@ export async function getHotDeals(options: {
     hasMore = (raw.topics?.length || 0) >= 20;
     totalPages = null;
   } else {
-    // Fetch multiple recent pages in parallel so Hot / Most Votes / Search
-    // have a rich pool of up to 120 recent deals to rank or filter cleanly.
-    const pagesToFetch = query.length > 0 ? [1, 2, 3, 4] : [1, 2, 3];
+    // Fetch multiple recent pages in parallel so Hot / Most Votes / Most Replies
+    // have a rich pool of up to 90 recent deals to rank cleanly.
     const results = await Promise.allSettled(
-      pagesToFetch.map((p) => fetchRfdPage(p, 30, categoryId))
+      [1, 2, 3].map((p) => fetchRfdPage(p, 30, categoryId, forumId))
     );
 
     const seen = new Set<number>();
@@ -289,41 +537,24 @@ export async function getHotDeals(options: {
       deals = deals.filter((d) => !d.isSticky);
     }
 
-    if (query.length > 0) {
-      const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-      deals = deals.filter((d) => {
-        const haystack = `${d.title} ${d.dealer} ${d.categoryName} ${d.saleInfo} ${d.price}`.toLowerCase();
-        return terms.every((t) => haystack.includes(t));
-      });
-    }
-
-    if (sort === "hot") {
-      deals.sort((a, b) => hotScore(b) - hotScore(a));
-    } else if (sort === "votes") {
-      deals.sort((a, b) => b.score - a.score || b.totalReplies - a.totalReplies);
-    } else if (sort === "replies") {
-      deals.sort((a, b) => b.totalReplies - a.totalReplies || b.score - a.score);
-    } else {
-      deals.sort(
-        (a, b) => new Date(b.postTime).getTime() - new Date(a.postTime).getTime()
-      );
-    }
+    sortDeals(deals, sort);
 
     const pageSize = 25;
     totalPages = Math.max(1, Math.ceil(deals.length / pageSize));
     const start = (page - 1) * pageSize;
-    const sliced = deals.slice(start, start + pageSize);
     hasMore = start + pageSize < deals.length;
-    deals = sliced;
+    deals = deals.slice(start, start + pageSize);
   }
 
   return {
     deals,
     page,
     totalPages,
+    totalResults,
     hasMore,
     sort,
     categoryId,
+    forumId,
     query,
     fetchedAt: new Date().toISOString(),
   };
@@ -346,16 +577,17 @@ function sanitizePostHtml(html: string): string {
 
 export async function getDealPosts(
   topicId: number,
-  page = 1
+  page = 1,
+  options?: { includeTopic?: boolean }
 ): Promise<DealDetailResponse> {
   const safePage = Math.max(1, page);
-  const res = await fetch(
-    `${RFD_API_BASE}/topics/${topicId}/posts?per_page=15&page=${safePage}`,
-    {
+  const [res, topic] = await Promise.all([
+    fetch(`${RFD_API_BASE}/topics/${topicId}/posts?per_page=15&page=${safePage}`, {
       headers: REQUEST_HEADERS,
       next: { revalidate: 30 },
-    }
-  );
+    }),
+    options?.includeTopic ? fetchTopicDetail(topicId) : Promise.resolve(undefined),
+  ]);
 
   if (!res.ok) {
     throw new Error(`RFD Posts API returned ${res.status}`);
@@ -415,5 +647,6 @@ export async function getDealPosts(
     page: raw.pager?.page || safePage,
     totalPages: raw.pager?.total_pages || 1,
     posts,
+    ...(topic !== undefined ? { topic } : {}),
   };
 }

@@ -77,6 +77,7 @@ export default function HotDealsPage() {
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
+  const [totalResults, setTotalResults] = useState<number | null>(null);
   const [sort, setSort] = useState<SortOption>("newest");
   const [categoryId, setCategoryId] = useState<number>(0);
   const [hideSticky, setHideSticky] = useState<boolean>(true);
@@ -334,7 +335,8 @@ export default function HotDealsPage() {
       const applyDeals = (
         incoming: DealItem[],
         nextPage: number,
-        nextHasMore: boolean
+        nextHasMore: boolean,
+        nextTotalResults?: number | null
       ) => {
         if (mode === "more") {
           setDeals((prev) => {
@@ -348,6 +350,9 @@ export default function HotDealsPage() {
         }
         setPage(nextPage);
         setHasMore(nextHasMore);
+        setTotalResults(
+          typeof nextTotalResults === "number" ? nextTotalResults : null
+        );
         if (nextHasMore) {
           prefetchDeals({ ...queryParams, page: nextPage + 1 });
         }
@@ -358,7 +363,12 @@ export default function HotDealsPage() {
       } else {
         const cached = getCachedDeals(queryParams);
         if (cached) {
-          applyDeals(cached.deals, cached.page, cached.hasMore);
+          applyDeals(
+            cached.deals,
+            cached.page,
+            cached.hasMore,
+            cached.totalResults
+          );
           setError(null);
           setLoading(false);
           setLoadingMore(false);
@@ -374,7 +384,7 @@ export default function HotDealsPage() {
 
       try {
         const data = await fetchDealsCached(queryParams, { bypassCache });
-        applyDeals(data.deals, data.page, data.hasMore);
+        applyDeals(data.deals, data.page, data.hasMore, data.totalResults);
       } catch (err) {
         if (mode !== "more") {
           setError(err instanceof Error ? err.message : "Failed to load deals");
@@ -641,7 +651,13 @@ export default function HotDealsPage() {
                 type="search"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search Hot Deals..."
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    setDebouncedQuery(searchInput.trim());
+                    searchInputRef.current?.blur();
+                  }
+                }}
+                placeholder="Search all Hot Deals..."
                 className="flex-1 bg-transparent text-white placeholder:text-white/70 text-base focus:outline-none"
               />
               {searchInput && (
@@ -849,7 +865,7 @@ export default function HotDealsPage() {
                 <X className="w-3 h-3" />
               </button>
             )}
-            {categoryId !== 0 && feedMode !== "saved" && (
+            {categoryId !== 0 && feedMode !== "saved" && !debouncedQuery && (
               <button
                 type="button"
                 onClick={() => setCategoryId(0)}
@@ -866,6 +882,12 @@ export default function HotDealsPage() {
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-[#26a69a]/15 text-[#00796b] dark:text-[#4db6ac]"
               >
                 &ldquo;{debouncedQuery}&rdquo;
+                {feedMode !== "saved" && totalResults !== null && !loading && (
+                  <span className="opacity-75 tabular-nums">
+                    · {totalResults.toLocaleString()}{" "}
+                    {totalResults === 1 ? "result" : "results"}
+                  </span>
+                )}
                 <X className="w-3 h-3" />
               </button>
             )}

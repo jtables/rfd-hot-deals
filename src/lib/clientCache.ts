@@ -17,12 +17,13 @@ export interface DealsQueryParams {
   page: number;
   sort: SortOption;
   categoryId: number;
+  forumId?: number;
   hideSticky: boolean;
   query: string;
 }
 
 export function buildDealsCacheKey(p: DealsQueryParams): string {
-  return `${p.page}|${p.sort}|${p.categoryId}|${p.hideSticky}|${p.query}`;
+  return `${p.forumId ?? 9}|${p.page}|${p.sort}|${p.categoryId}|${p.hideSticky}|${p.query}`;
 }
 
 export function getCachedDeals(p: DealsQueryParams): DealsResponse | null {
@@ -57,6 +58,9 @@ export async function fetchDealsCached(
     category: String(p.categoryId),
     hideSticky: String(p.hideSticky),
   });
+  if (p.forumId && p.forumId !== 9) {
+    params.set("forumId", String(p.forumId));
+  }
   if (p.query) {
     params.set("q", p.query);
   }
@@ -108,17 +112,22 @@ export function getCachedPosts(
 export async function fetchPostsCached(
   topicId: number,
   page: number,
-  options?: { bypassCache?: boolean }
+  options?: { bypassCache?: boolean; includeTopic?: boolean }
 ): Promise<DealDetailResponse> {
   const key = buildPostsKey(topicId, page);
   if (!options?.bypassCache) {
     const cached = getCachedPosts(topicId, page);
-    if (cached) return cached;
+    if (cached && (!options?.includeTopic || cached.topic !== undefined)) {
+      return cached;
+    }
     const inflight = postsInFlight.get(key);
-    if (inflight) return inflight;
+    if (inflight && !options?.includeTopic) return inflight;
   }
 
-  const promise = fetch(`/api/deals/${topicId}?page=${page}`)
+  const query = options?.includeTopic
+    ? `?page=${page}&includeTopic=1`
+    : `?page=${page}`;
+  const promise = fetch(`/api/deals/${topicId}${query}`)
     .then(async (res) => {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);

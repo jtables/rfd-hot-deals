@@ -10,6 +10,7 @@ export async function GET(request: NextRequest) {
     const rawSort = (searchParams.get("sort") || "newest") as SortOption;
     const sort: SortOption = VALID_SORTS.has(rawSort) ? rawSort : "newest";
     const categoryId = Number(searchParams.get("category") || "0") || 0;
+    const forumId = Number(searchParams.get("forumId") || "9") || 9;
     const query = searchParams.get("q") || "";
     const hideSticky = searchParams.get("hideSticky") !== "false";
 
@@ -17,6 +18,7 @@ export async function GET(request: NextRequest) {
       page,
       sort,
       categoryId,
+      forumId,
       query,
       hideSticky,
     });
