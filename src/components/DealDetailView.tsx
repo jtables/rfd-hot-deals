@@ -50,14 +50,20 @@ export function DealDetailView({
   onPageVisited,
   onClose,
 }: DealDetailViewProps) {
-  const trimmedSearchQuery = initialSearchQuery.trim();
+  const trimmedInitialQuery = initialSearchQuery.trim();
   const [activeDeal, setActiveDeal] = useState<DealItem>(deal);
   const [posts, setPosts] = useState<DealPost[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalMatches, setTotalMatches] = useState<number | null>(null);
-  const [filterBySearch, setFilterBySearch] = useState<boolean>(
-    trimmedSearchQuery.length > 0
+  const [threadSearchOpen, setThreadSearchOpen] = useState<boolean>(
+    trimmedInitialQuery.length > 0
+  );
+  const [threadSearchInput, setThreadSearchInput] = useState<string>(
+    trimmedInitialQuery
+  );
+  const [activeFilterQuery, setActiveFilterQuery] = useState<string>(
+    trimmedInitialQuery
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +75,7 @@ export function DealDetailView({
   const [dismissedResume, setDismissedResume] = useState(false);
 
   const scrollRef = useRef<HTMLElement | null>(null);
+  const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
   const onPageVisitedRef = useRef(onPageVisited);
   onPageVisitedRef.current = onPageVisited;
 
@@ -88,15 +95,26 @@ export function DealDetailView({
     locked: "none",
   });
 
-  const activeFilterQuery = filterBySearch ? trimmedSearchQuery : "";
-
   useEffect(() => {
     setActiveDeal(deal);
     setPage(1);
     setDismissedResume(false);
-    setFilterBySearch(trimmedSearchQuery.length > 0);
+    setThreadSearchOpen(trimmedInitialQuery.length > 0);
+    setThreadSearchInput(trimmedInitialQuery);
+    setActiveFilterQuery(trimmedInitialQuery);
     setTotalMatches(null);
-  }, [deal, trimmedSearchQuery]);
+  }, [deal.id, trimmedInitialQuery]);
+
+  // Debounce edits typed into the in-thread filter input
+  useEffect(() => {
+    const next = threadSearchInput.trim();
+    if (next === activeFilterQuery) return;
+    const timer = setTimeout(() => {
+      setPage(1);
+      setActiveFilterQuery(next);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [threadSearchInput, activeFilterQuery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -384,6 +402,27 @@ export function DealDetailView({
             </span>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (threadSearchOpen && !threadSearchInput.trim()) {
+                    setThreadSearchOpen(false);
+                  } else {
+                    setThreadSearchOpen(true);
+                    setTimeout(() => threadSearchInputRef.current?.focus(), 40);
+                  }
+                }}
+                className={`p-1.5 rounded-lg active:bg-white/25 transition-colors ${
+                  activeFilterQuery
+                    ? "bg-amber-300/30 text-amber-100"
+                    : "bg-white/15 text-white"
+                }`}
+                aria-label="Filter posts in thread"
+                title="Filter posts in thread"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+
               {onToggleSave && (
                 <button
                   type="button"
@@ -439,15 +478,69 @@ export function DealDetailView({
           </div>
         </header>
 
+        {/* Sticky in-thread search/filter bar (shown automatically when opened from search) */}
+        {threadSearchOpen && (
+          <div className="safe-x shrink-0 bg-amber-50 dark:bg-[#231f14] border-b border-amber-200/90 dark:border-amber-800/60">
+            <div className="max-w-2xl mx-auto px-3 py-2 flex items-center gap-2">
+              <Search className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <input
+                ref={threadSearchInputRef}
+                type="search"
+                value={threadSearchInput}
+                onChange={(e) => setThreadSearchInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    setPage(1);
+                    setActiveFilterQuery(threadSearchInput.trim());
+                    threadSearchInputRef.current?.blur();
+                  }
+                }}
+                placeholder="Filter posts in this thread..."
+                className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+              />
+              {activeFilterQuery && !loading && totalMatches !== null && (
+                <span className="text-[11px] font-semibold tabular-nums text-amber-800 dark:text-amber-300 shrink-0">
+                  {totalMatches.toLocaleString()}{" "}
+                  {totalMatches === 1 ? "match" : "matches"}
+                </span>
+              )}
+              {activeFilterQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setThreadSearchInput("");
+                    setActiveFilterQuery("");
+                    setPage(1);
+                  }}
+                  className="px-2 py-1 rounded-md bg-white dark:bg-zinc-800 border border-amber-200 dark:border-amber-700/60 text-zinc-800 dark:text-zinc-100 text-[11px] font-semibold shrink-0 active:opacity-80"
+                >
+                  Show all
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setThreadSearchOpen(false)}
+                  className="p-1 rounded-full text-zinc-500 hover:text-zinc-700 dark:text-zinc-400"
+                  aria-label="Close thread filter"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Top pagination bar for jumping to any reply page */}
-        <PaginationBar
-          page={page}
-          totalPages={totalPages}
-          hasMore={page < totalPages}
-          loading={loading}
-          onPageChange={(nextPage) => setPage(nextPage)}
-          position="top"
-        />
+        {(!activeFilterQuery || totalPages > 1) && (
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            hasMore={page < totalPages}
+            loading={loading}
+            onPageChange={(nextPage) => setPage(nextPage)}
+            position="top"
+          />
+        )}
 
         {/* Scrollable thread content */}
         <main ref={scrollRef} className="flex-1 overflow-y-auto safe-bottom">
@@ -502,43 +595,6 @@ export function DealDetailView({
                 </a>
               )}
             </div>
-
-            {/* In-thread search filter bar (enabled by default when opened from search) */}
-            {trimmedSearchQuery.length > 0 && (
-              <div className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-amber-500/12 dark:bg-amber-500/15 border border-amber-500/25 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 text-xs text-zinc-800 dark:text-zinc-100">
-                  <Search className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                  {activeFilterQuery ? (
-                    <span className="truncate">
-                      Matching <strong>&ldquo;{activeFilterQuery}&rdquo;</strong>
-                      {!loading && totalMatches !== null && (
-                        <span className="text-zinc-500 dark:text-zinc-400">
-                          {" "}
-                          ({totalMatches.toLocaleString()}{" "}
-                          {totalMatches === 1 ? "post" : "posts"})
-                        </span>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="truncate text-zinc-600 dark:text-zinc-300">
-                      Showing all thread posts
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPage(1);
-                    setFilterBySearch((prev) => !prev);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-semibold shrink-0 shadow-xs active:opacity-80"
-                >
-                  {activeFilterQuery
-                    ? "Show all posts"
-                    : `Filter "${trimmedSearchQuery}"`}
-                </button>
-              </div>
-            )}
 
             {/* Resume reading banner */}
             {showResumeBanner && (
@@ -616,8 +672,9 @@ export function DealDetailView({
                 <button
                   type="button"
                   onClick={() => {
+                    setThreadSearchInput("");
+                    setActiveFilterQuery("");
                     setPage(1);
-                    setFilterBySearch(false);
                   }}
                   className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-xs font-semibold active:opacity-85"
                 >

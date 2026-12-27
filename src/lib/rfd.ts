@@ -371,7 +371,84 @@ function parseRfdWebDate(raw: string | undefined): string {
 }
 
 function stripTags(html: string): string {
-  return decodeHtmlEntities(html.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+  return decodeHtmlEntities(
+    html.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "")
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isShortOrNumericToken(token: string): boolean {
+  return token.length <= 2 || /^\d+$/.test(token);
+}
+
+/**
+ * Checks whether `plainText` contains every whitespace-separated term in `query`.
+ * Uses alphanumeric boundary matching for short (<=2 char) or purely numeric tokens
+ * (e.g. "17", "lg", "tv") so "17" won't falsely match "175gb" or "$1799".
+ */
+function textMatchesAllTerms(plainText: string, query: string): boolean {
+  const lower = plainText.toLowerCase();
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
+  return terms.every((t) => {
+    if (isShortOrNumericToken(t)) {
+      return new RegExp(`(?<![a-z0-9])${escapeRegExp(t)}(?![a-z0-9])`, "i").test(lower);
+    }
+    return lower.includes(t);
+  });
+}
+
+function textMatchesPhrase(plainText: string, query: string): boolean {
+  const normText = plainText.toLowerCase().replace(/\s+/g, " ");
+  const normQuery = query.toLowerCase().replace(/\s+/g, " ").trim();
+  if (!normQuery.includes(" ")) return false;
+  return normText.includes(normQuery);
+}
+
+/**
+ * Highlights query terms (especially <=2 char tokens like "17", "tv", "lg" that
+ * RFD's search.php ignores) inside text segments of already-formatted HTML,
+ * without touching HTML tags, anchor hrefs, or already-highlighted spans.
+ */
+function highlightQueryTermsInHtml(html: string, query: string): string {
+  const terms = Array.from(
+    new Set(query.trim().split(/\s+/).filter((t) => t.length > 0))
+  ).sort((a, b) => b.length - a.length);
+  if (terms.length === 0) return html;
+
+  // Split HTML into tags vs text; skip inside <a>...</a> and <span class="posthilit">...</span>
+  const tokens = html.split(/(<[^>]+>)/g);
+  let insideAnchor = 0;
+  let insideHilit = 0;
+
+  return tokens
+    .map((part) => {
+      if (part.startsWith("<")) {
+        if (/^<a[\s>]/i.test(part)) insideAnchor++;
+        else if (/^<\/a>/i.test(part)) insideAnchor = Math.max(0, insideAnchor - 1);
+        else if (/^<span[^>]*posthilit/i.test(part)) insideHilit++;
+        else if (/^<\/span>/i.test(part) && insideHilit > 0) insideHilit--;
+        return part;
+      }
+      if (insideAnchor > 0 || insideHilit > 0 || !part) return part;
+
+      let out = part;
+      for (const term of terms) {
+        if (!isShortOrNumericToken(term)) continue;
+        const rx = new RegExp(
+          `(?<![a-z0-9])(${escapeRegExp(term)})(?![a-z0-9])`,
+          "gi"
+        );
+        out = out.replace(rx, '<span class="posthilit">$1</span>');
+      }
+      return out;
+    })
+    .join("");
 }
 
 function splitDealerPrefix(fullTitle: string): { dealer: string; title: string } {
@@ -570,9 +647,9 @@ function formatSearchPostSummary(summaryHtml: string): string {
 }
 
 /**
- * Searches posts inside a specific thread via RFD's `search.php?t=<topicId>&sr=posts&terms=all&ch=0`.
+ * Fetches one raw page of posts matching `query` inside `topicId` from RFD's `search.php`.
  */
-async function fetchRfdThreadSearchPosts(
+async function fetchRfdThreadSearchPageRaw(
   topicId: number,
   query: string,
   page: number
@@ -659,9 +736,10 @@ async function fetchRfdThreadSearchPosts(
     const summaryMatch = chunk.match(
       /<p class=["']?post_summary["']?[^>]*>([\s\S]*?)<\/p>/i
     );
-    const bodyHtml = summaryMatch
+    const rawBodyHtml = summaryMatch
       ? formatSearchPostSummary(summaryMatch[1])
       : "";
+    const bodyHtml = highlightQueryTermsInHtml(rawBodyHtml, query);
 
     posts.push({
       id: postId,
@@ -680,6 +758,86 @@ async function fetchRfdThreadSearchPosts(
   return {
     posts,
     page: safePage,
+    totalPages,
+    totalMatches,
+  };
+}
+
+/**
+ * Searches posts inside a specific thread via RFD's `search.php?t=<topicId>&sr=posts&terms=all&ch=0`.
+ * Because RFD's search index silently drops <=2 char tokens (like "17", "lg", "tv"),
+ * when a query includes any short/numeric token we fetch up to 3 candidate pages and
+ * strictly filter so every returned post genuinely matches all terms, with exact-phrase matches first.
+ */
+async function fetchRfdThreadSearchPosts(
+  topicId: number,
+  query: string,
+  page: number
+): Promise<{
+  posts: DealPost[];
+  page: number;
+  totalPages: number;
+  totalMatches: number;
+}> {
+  const safePage = Math.max(1, page);
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const needsStrictPostFilter = terms.some(isShortOrNumericToken);
+
+  if (!needsStrictPostFilter) {
+    const raw = await fetchRfdThreadSearchPageRaw(topicId, query, safePage);
+    if (terms.length > 1 && raw.posts.length > 1) {
+      raw.posts.sort((a, b) => {
+        const aExact = textMatchesPhrase(stripTags(a.bodyHtml), query) ? 1 : 0;
+        const bExact = textMatchesPhrase(stripTags(b.bodyHtml), query) ? 1 : 0;
+        return bExact - aExact;
+      });
+    }
+    return raw;
+  }
+
+  // Fetch page 1 first; if there are more candidate pages, fetch pages 2–3 in parallel
+  const first = await fetchRfdThreadSearchPageRaw(topicId, query, 1);
+  const allCandidates: DealPost[] = [...first.posts];
+  if (first.totalPages > 1) {
+    const extraPages = first.totalPages >= 3 ? [2, 3] : [2];
+    const extras = await Promise.allSettled(
+      extraPages.map((p) => fetchRfdThreadSearchPageRaw(topicId, query, p))
+    );
+    const seen = new Set(allCandidates.map((p) => p.id));
+    for (const r of extras) {
+      if (r.status === "fulfilled") {
+        for (const p of r.value.posts) {
+          if (!seen.has(p.id)) {
+            seen.add(p.id);
+            allCandidates.push(p);
+          }
+        }
+      }
+    }
+  }
+
+  const matched = allCandidates.filter((p) =>
+    textMatchesAllTerms(stripTags(p.bodyHtml), query)
+  );
+
+  // Rank exact-phrase matches first, preserving newest-first order within each tier
+  if (terms.length > 1 && matched.length > 1) {
+    matched.sort((a, b) => {
+      const aExact = textMatchesPhrase(stripTags(a.bodyHtml), query) ? 1 : 0;
+      const bExact = textMatchesPhrase(stripTags(b.bodyHtml), query) ? 1 : 0;
+      if (bExact !== aExact) return bExact - aExact;
+      return new Date(b.postTime).getTime() - new Date(a.postTime).getTime();
+    });
+  }
+
+  const pageSize = WEB_POSTS_PER_PAGE;
+  const totalMatches = matched.length;
+  const totalPages = Math.max(1, Math.ceil(totalMatches / pageSize));
+  const start = (safePage - 1) * pageSize;
+
+  return {
+    posts: matched.slice(start, start + pageSize),
+    page: Math.min(safePage, totalPages),
     totalPages,
     totalMatches,
   };
@@ -786,6 +944,17 @@ export async function getHotDeals(options: {
         deals = res.deals;
         if (hideSticky) {
           deals = deals.filter((d) => !d.isSticky);
+        }
+        // On page 1 of multi-word searches, bubble exact-phrase and full-title matches
+        // to the top so actual deal threads appear before tangentially related reply matches.
+        if (page === 1 && terms.length > 1 && deals.length > 1) {
+          const rankDeal = (d: DealItem): number => {
+            const header = `${d.dealer} ${d.title}`;
+            if (textMatchesPhrase(header, query)) return 2;
+            if (textMatchesAllTerms(header, query)) return 1;
+            return 0;
+          };
+          deals.sort((a, b) => rankDeal(b) - rankDeal(a));
         }
         totalResults = res.totalResults;
         totalPages = res.totalPages;

@@ -1298,7 +1298,7 @@ export default function HotDealsPage() {
           isSaved={savedIds.has(selectedDeal.id)}
           onToggleSave={handleToggleSaveDeal}
           initialResumePage={resumePageOnOpen}
-          initialSearchQuery={debouncedQuery}
+          initialSearchQuery={searchInput.trim() || debouncedQuery}
           onPageVisited={handlePageVisited}
           onCycleFontSize={() => {
             const order: FontSizeOption[] = ["sm", "md", "lg", "xl"];
