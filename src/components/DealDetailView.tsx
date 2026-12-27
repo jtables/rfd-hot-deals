@@ -56,6 +56,7 @@ export function DealDetailView({
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalMatches, setTotalMatches] = useState<number | null>(null);
+  const [fallbackToAll, setFallbackToAll] = useState<boolean>(false);
   const [threadSearchOpen, setThreadSearchOpen] = useState<boolean>(
     trimmedInitialQuery.length > 0
   );
@@ -103,6 +104,7 @@ export function DealDetailView({
     setThreadSearchInput(trimmedInitialQuery);
     setActiveFilterQuery(trimmedInitialQuery);
     setTotalMatches(null);
+    setFallbackToAll(false);
   }, [deal.id, trimmedInitialQuery]);
 
   // Debounce edits typed into the in-thread filter input
@@ -136,6 +138,7 @@ export function DealDetailView({
       setTotalMatches(
         typeof cached.totalMatches === "number" ? cached.totalMatches : null
       );
+      setFallbackToAll(Boolean(cached.fallbackToAll));
       if (cached.topic) {
         setActiveDeal((prev) => ({
           ...prev,
@@ -167,6 +170,7 @@ export function DealDetailView({
         setTotalMatches(
           typeof data.totalMatches === "number" ? data.totalMatches : null
         );
+        setFallbackToAll(Boolean(data.fallbackToAll));
         if (data.topic) {
           setActiveDeal((prev) => ({
             ...prev,
@@ -500,8 +504,11 @@ export function DealDetailView({
               />
               {activeFilterQuery && !loading && totalMatches !== null && (
                 <span className="text-[11px] font-semibold tabular-nums text-amber-800 dark:text-amber-300 shrink-0">
-                  {totalMatches.toLocaleString()}{" "}
-                  {totalMatches === 1 ? "match" : "matches"}
+                  {fallbackToAll
+                    ? "0 exact · all posts"
+                    : `${totalMatches.toLocaleString()} ${
+                        totalMatches === 1 ? "match" : "matches"
+                      }`}
                 </span>
               )}
               {activeFilterQuery ? (
@@ -746,7 +753,7 @@ export function DealDetailView({
                       </div>
 
                       {/* Cover image on OP */}
-                      {!activeFilterQuery &&
+                      {(!activeFilterQuery || fallbackToAll) &&
                         page === 1 &&
                         idx === 0 &&
                         post.number === 1 &&

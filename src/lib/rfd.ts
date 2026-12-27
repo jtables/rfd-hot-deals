@@ -90,6 +90,7 @@ export interface DealDetailResponse {
   page: number;
   totalPages: number;
   totalMatches?: number | null;
+  fallbackToAll?: boolean;
   query?: string;
   posts: DealPost[];
   topic?: DealItem | null;
@@ -382,6 +383,21 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * Strips straight/curly quotes and splits a user search query into clean matching tokens.
+ */
+function sanitizeSearchQuery(query: string): string {
+  return query.replace(/[“”„‟"‘’']/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function extractQueryTerms(query: string): string[] {
+  return sanitizeSearchQuery(query)
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ""))
+    .filter(Boolean);
+}
+
 function isShortOrNumericToken(token: string): boolean {
   return token.length <= 2 || /^\d+$/.test(token);
 }
@@ -393,7 +409,7 @@ function isShortOrNumericToken(token: string): boolean {
  */
 function textMatchesAllTerms(plainText: string, query: string): boolean {
   const lower = plainText.toLowerCase();
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = extractQueryTerms(query);
   if (terms.length === 0) return true;
   return terms.every((t) => {
     if (isShortOrNumericToken(t)) {
@@ -405,7 +421,7 @@ function textMatchesAllTerms(plainText: string, query: string): boolean {
 
 function textMatchesPhrase(plainText: string, query: string): boolean {
   const normText = plainText.toLowerCase().replace(/\s+/g, " ");
-  const normQuery = query.toLowerCase().replace(/\s+/g, " ").trim();
+  const normQuery = sanitizeSearchQuery(query).toLowerCase();
   if (!normQuery.includes(" ")) return false;
   return normText.includes(normQuery);
 }
@@ -416,9 +432,9 @@ function textMatchesPhrase(plainText: string, query: string): boolean {
  * without touching HTML tags, anchor hrefs, or already-highlighted spans.
  */
 function highlightQueryTermsInHtml(html: string, query: string): string {
-  const terms = Array.from(
-    new Set(query.trim().split(/\s+/).filter((t) => t.length > 0))
-  ).sort((a, b) => b.length - a.length);
+  const terms = Array.from(new Set(extractQueryTerms(query))).sort(
+    (a, b) => b.length - a.length
+  );
   if (terms.length === 0) return html;
 
   // Split HTML into tags vs text; skip inside <a>...</a> and <span class="posthilit">...</span>
@@ -480,8 +496,9 @@ async function fetchRfdWebSearchTopics(
 ): Promise<WebSearchTopicsResult> {
   const safePage = Math.max(1, page);
   const start = (safePage - 1) * WEB_TOPICS_PER_PAGE;
+  const cleanKeywords = sanitizeSearchQuery(query) || query.trim();
   const params = new URLSearchParams({
-    keywords: query,
+    keywords: cleanKeywords,
     terms: "all",
     sc: "0",
     sf: "all",
@@ -646,6 +663,12 @@ function formatSearchPostSummary(summaryHtml: string): string {
     .replace(/\[\[H_END\]\]/g, "</span>");
 }
 
+interface SearchPostCandidate {
+  post: DealPost;
+  subjectText: string;
+  isOpSubject: boolean;
+}
+
 /**
  * Fetches one raw page of posts matching `query` inside `topicId` from RFD's `search.php`.
  */
@@ -654,15 +677,16 @@ async function fetchRfdThreadSearchPageRaw(
   query: string,
   page: number
 ): Promise<{
-  posts: DealPost[];
+  candidates: SearchPostCandidate[];
   page: number;
   totalPages: number;
   totalMatches: number;
 }> {
   const safePage = Math.max(1, page);
   const start = (safePage - 1) * WEB_POSTS_PER_PAGE;
+  const cleanKeywords = sanitizeSearchQuery(query) || query.trim();
   const params = new URLSearchParams({
-    keywords: query,
+    keywords: cleanKeywords,
     terms: "all",
     t: String(topicId),
     sf: "all",
@@ -696,7 +720,7 @@ async function fetchRfdThreadSearchPageRaw(
     : Math.max(1, Math.ceil(totalMatches / WEB_POSTS_PER_PAGE));
 
   const chunks = html.split(/<li class="row post_item">/i).slice(1);
-  const posts: DealPost[] = [];
+  const candidates: SearchPostCandidate[] = [];
   const seen = new Set<number>();
 
   for (const rawChunk of chunks) {
@@ -705,13 +729,18 @@ async function fetchRfdThreadSearchPageRaw(
     const chunk = endIdx !== -1 ? rawChunk.slice(0, endIdx) : rawChunk;
 
     const subjectMatch = chunk.match(
-      /<a\s+href=["']?([^"'\s>]+#p(\d+))["']?\s+class=["']?post_subject_link["']?/i
+      /<a\s+href=["']?([^"'\s>]+#p(\d+))["']?\s+class=["']?post_subject_link["']?[^>]*>([\s\S]*?)<\/a>/i
     );
     const postId = subjectMatch ? Number(subjectMatch[2]) : 0;
     if (!postId || seen.has(postId)) continue;
     seen.add(postId);
 
     const rawHref = subjectMatch ? decodeHtmlEntities(subjectMatch[1]) : "";
+    const subjectText = subjectMatch ? stripTags(subjectMatch[3]) : "";
+    const subjectWithoutDealer = subjectText.replace(/^\[[^\]]{1,50}\]\s+/, "");
+    const isOpSubject =
+      subjectWithoutDealer.length > 0 && !/^re:\s*/i.test(subjectWithoutDealer);
+
     const postUrl = rawHref.startsWith("http")
       ? rawHref
       : rawHref
@@ -741,22 +770,26 @@ async function fetchRfdThreadSearchPageRaw(
       : "";
     const bodyHtml = highlightQueryTermsInHtml(rawBodyHtml, query);
 
-    posts.push({
-      id: postId,
-      number: 0,
-      authorId,
-      authorName,
-      postTime,
-      bodyHtml,
-      votesUp: 0,
-      votesDown: 0,
-      attachments: [],
-      postUrl,
+    candidates.push({
+      subjectText,
+      isOpSubject,
+      post: {
+        id: postId,
+        number: isOpSubject ? 1 : 0,
+        authorId,
+        authorName,
+        postTime,
+        bodyHtml,
+        votesUp: 0,
+        votesDown: 0,
+        attachments: [],
+        postUrl,
+      },
     });
   }
 
   return {
-    posts,
+    candidates,
     page: safePage,
     totalPages,
     totalMatches,
@@ -780,53 +813,74 @@ async function fetchRfdThreadSearchPosts(
   totalMatches: number;
 }> {
   const safePage = Math.max(1, page);
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = extractQueryTerms(query);
   const needsStrictPostFilter = terms.some(isShortOrNumericToken);
 
   if (!needsStrictPostFilter) {
     const raw = await fetchRfdThreadSearchPageRaw(topicId, query, safePage);
-    if (terms.length > 1 && raw.posts.length > 1) {
-      raw.posts.sort((a, b) => {
+    const posts = raw.candidates.map((c) => c.post);
+    if (terms.length > 1 && posts.length > 1) {
+      posts.sort((a, b) => {
         const aExact = textMatchesPhrase(stripTags(a.bodyHtml), query) ? 1 : 0;
         const bExact = textMatchesPhrase(stripTags(b.bodyHtml), query) ? 1 : 0;
         return bExact - aExact;
       });
     }
-    return raw;
+    return {
+      posts,
+      page: raw.page,
+      totalPages: raw.totalPages,
+      totalMatches: raw.totalMatches,
+    };
   }
 
   // Fetch page 1 first; if there are more candidate pages, fetch pages 2–3 in parallel
   const first = await fetchRfdThreadSearchPageRaw(topicId, query, 1);
-  const allCandidates: DealPost[] = [...first.posts];
+  const allCandidates: SearchPostCandidate[] = [...first.candidates];
   if (first.totalPages > 1) {
     const extraPages = first.totalPages >= 3 ? [2, 3] : [2];
     const extras = await Promise.allSettled(
       extraPages.map((p) => fetchRfdThreadSearchPageRaw(topicId, query, p))
     );
-    const seen = new Set(allCandidates.map((p) => p.id));
+    const seen = new Set(allCandidates.map((c) => c.post.id));
     for (const r of extras) {
       if (r.status === "fulfilled") {
-        for (const p of r.value.posts) {
-          if (!seen.has(p.id)) {
-            seen.add(p.id);
-            allCandidates.push(p);
+        for (const c of r.value.candidates) {
+          if (!seen.has(c.post.id)) {
+            seen.add(c.post.id);
+            allCandidates.push(c);
           }
         }
       }
     }
   }
 
-  const matched = allCandidates.filter((p) =>
-    textMatchesAllTerms(stripTags(p.bodyHtml), query)
-  );
+  const matched = allCandidates.filter((c) => {
+    const bodyText = stripTags(c.post.bodyHtml);
+    if (textMatchesAllTerms(bodyText, query)) return true;
+    // For the Original Post (non-Re: subject), RFD authors often put the product name
+    // only in the deal title and write "Great deal, link above" in the body.
+    if (c.isOpSubject && textMatchesAllTerms(`${c.subjectText} ${bodyText}`, query)) {
+      return true;
+    }
+    return false;
+  });
 
   // Rank exact-phrase matches first, preserving newest-first order within each tier
   if (terms.length > 1 && matched.length > 1) {
     matched.sort((a, b) => {
-      const aExact = textMatchesPhrase(stripTags(a.bodyHtml), query) ? 1 : 0;
-      const bExact = textMatchesPhrase(stripTags(b.bodyHtml), query) ? 1 : 0;
+      const aHaystack = a.isOpSubject
+        ? `${a.subjectText} ${stripTags(a.post.bodyHtml)}`
+        : stripTags(a.post.bodyHtml);
+      const bHaystack = b.isOpSubject
+        ? `${b.subjectText} ${stripTags(b.post.bodyHtml)}`
+        : stripTags(b.post.bodyHtml);
+      const aExact = textMatchesPhrase(aHaystack, query) ? 1 : 0;
+      const bExact = textMatchesPhrase(bHaystack, query) ? 1 : 0;
       if (bExact !== aExact) return bExact - aExact;
-      return new Date(b.postTime).getTime() - new Date(a.postTime).getTime();
+      return (
+        new Date(b.post.postTime).getTime() - new Date(a.post.postTime).getTime()
+      );
     });
   }
 
@@ -836,7 +890,7 @@ async function fetchRfdThreadSearchPosts(
   const start = (safePage - 1) * pageSize;
 
   return {
-    posts: matched.slice(start, start + pageSize),
+    posts: matched.slice(start, start + pageSize).map((c) => c.post),
     page: Math.min(safePage, totalPages),
     totalPages,
     totalMatches,
@@ -935,7 +989,7 @@ export async function getHotDeals(options: {
   if (query.length > 0) {
     // RFD's search engine ignores queries whose words are all < 3 chars (e.g. "TV", "LG").
     // Fall back to filtering recent pages only when no token has >= 3 characters.
-    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = extractQueryTerms(query);
     const canUseServerSearch = terms.some((t) => t.length >= 3);
 
     if (canUseServerSearch) {
@@ -1102,7 +1156,7 @@ export async function getDealPosts(
   const cleanQuery = (options?.query || "").trim();
 
   if (cleanQuery.length > 0) {
-    const terms = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = extractQueryTerms(cleanQuery);
     const canUseServerSearch = terms.some((t) => t.length >= 3);
 
     if (canUseServerSearch) {
@@ -1111,11 +1165,26 @@ export async function getDealPosts(
         options?.includeTopic ? fetchTopicDetail(topicId) : Promise.resolve(undefined),
       ]);
 
+      // If no single post matched all terms (e.g. RFD dropped a short token like "17"
+      // or terms were split across separate replies), fall back to showing the full
+      // thread posts instead of a dead-end empty screen, flagged with `fallbackToAll`.
+      if (searchRes.posts.length === 0) {
+        const full = await getDealPosts(topicId, safePage, { includeTopic: false });
+        return {
+          ...full,
+          totalMatches: 0,
+          fallbackToAll: true,
+          query: cleanQuery,
+          ...(topic !== undefined ? { topic } : {}),
+        };
+      }
+
       return {
         topicId,
         page: searchRes.page,
         totalPages: searchRes.totalPages,
         totalMatches: searchRes.totalMatches,
+        fallbackToAll: false,
         query: cleanQuery,
         posts: searchRes.posts,
         ...(topic !== undefined ? { topic } : {}),
@@ -1126,14 +1195,22 @@ export async function getDealPosts(
     const base = await getDealPosts(topicId, safePage, {
       includeTopic: options?.includeTopic,
     });
-    const filtered = base.posts.filter((p) => {
-      const plain = stripTags(p.bodyHtml).toLowerCase();
-      return terms.every((t) => plain.includes(t));
-    });
+    const filtered = base.posts.filter((p) =>
+      textMatchesAllTerms(stripTags(p.bodyHtml), cleanQuery)
+    );
+    if (filtered.length === 0 && safePage === 1) {
+      return {
+        ...base,
+        totalMatches: 0,
+        fallbackToAll: true,
+        query: cleanQuery,
+      };
+    }
     return {
       ...base,
       posts: filtered,
       totalMatches: filtered.length,
+      fallbackToAll: false,
       query: cleanQuery,
     };
   }
