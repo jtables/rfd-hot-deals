@@ -531,7 +531,7 @@ async function fetchRfdWebSearchTopics(
 
   const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
     headers: WEB_SEARCH_HEADERS,
-    next: { revalidate: 30 },
+    next: { revalidate: 180 },
   });
 
   if (!res.ok) {
@@ -721,7 +721,7 @@ async function fetchRfdWebSearchForumPosts(
 
   const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
     headers: WEB_SEARCH_HEADERS,
-    next: { revalidate: 30 },
+    next: { revalidate: 180 },
   });
   if (!res.ok) return [];
 
@@ -972,7 +972,7 @@ async function fetchRfdThreadSearchPageRaw(
 
   const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
     headers: WEB_SEARCH_HEADERS,
-    next: { revalidate: 30 },
+    next: { revalidate: 180 },
   });
 
   if (!res.ok) {
@@ -1200,7 +1200,7 @@ async function fetchRfdPage(
 
   const res = await fetch(`${RFD_API_BASE}/topics?${params.toString()}`, {
     headers: REQUEST_HEADERS,
-    next: { revalidate: 30 },
+    next: { revalidate: 60 },
   });
 
   if (!res.ok) {
@@ -1496,7 +1496,7 @@ export async function getDealPosts(
   const [res, topic] = await Promise.all([
     fetch(`${RFD_API_BASE}/topics/${topicId}/posts?per_page=15&page=${safePage}`, {
       headers: REQUEST_HEADERS,
-      next: { revalidate: 30 },
+      next: { revalidate: 60 },
     }),
     options?.includeTopic ? fetchTopicDetail(topicId) : Promise.resolve(undefined),
   ]);

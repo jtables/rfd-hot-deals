@@ -310,11 +310,11 @@ export default function HotDealsPage() {
     }
   }, [searchOpen]);
 
-  // Debounce search input
+  // Debounce search input (Enter still submits immediately)
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchInput.trim());
-    }, 350);
+    }, 600);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
@@ -353,7 +353,7 @@ export default function HotDealsPage() {
         setTotalResults(
           typeof nextTotalResults === "number" ? nextTotalResults : null
         );
-        if (nextHasMore) {
+        if (nextHasMore && !queryParams.query) {
           prefetchDeals({ ...queryParams, page: nextPage + 1 });
         }
       };

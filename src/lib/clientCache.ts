@@ -1,6 +1,6 @@
 import { DealDetailResponse, DealsResponse, SortOption } from "@/lib/rfd";
 
-const CACHE_TTL_MS = 45_000;
+const CACHE_TTL_MS = 90_000;
 
 interface CacheEntry<T> {
   data: T;

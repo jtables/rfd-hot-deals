@@ -23,9 +23,13 @@ export async function GET(request: NextRequest) {
       hideSticky,
     });
 
+    const cacheControl = query.trim()
+      ? "public, s-maxage=300, stale-while-revalidate=600"
+      : "public, s-maxage=60, stale-while-revalidate=180";
+
     return NextResponse.json(data, {
       headers: {
-        "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",
+        "Cache-Control": cacheControl,
       },
     });
   } catch (error) {

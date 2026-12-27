@@ -6,7 +6,6 @@ import { formatRelativeTime } from "@/lib/format";
 import {
   fetchPostsCached,
   getCachedPosts,
-  prefetchPosts,
 } from "@/lib/clientCache";
 import { PaginationBar } from "@/components/PaginationBar";
 import { ImageLightbox } from "@/components/ImageLightbox";
@@ -107,14 +106,14 @@ export function DealDetailView({
     setFallbackToAll(false);
   }, [deal.id, trimmedInitialQuery]);
 
-  // Debounce edits typed into the in-thread filter input
+  // Debounce edits typed into the in-thread filter input (Enter submits immediately)
   useEffect(() => {
     const next = threadSearchInput.trim();
     if (next === activeFilterQuery) return;
     const timer = setTimeout(() => {
       setPage(1);
       setActiveFilterQuery(next);
-    }, 350);
+    }, 600);
     return () => clearTimeout(timer);
   }, [threadSearchInput, activeFilterQuery]);
 
@@ -153,9 +152,6 @@ export function DealDetailView({
       if (!activeFilterQuery) {
         onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
       }
-      if (page < nextTotal) {
-        prefetchPosts(deal.id, page + 1, activeFilterQuery);
-      }
       return;
     }
 
@@ -183,9 +179,6 @@ export function DealDetailView({
         scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         if (!activeFilterQuery) {
           onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
-        }
-        if (page < nextTotal) {
-          prefetchPosts(deal.id, page + 1, activeFilterQuery);
         }
       })
       .catch((err) => {
