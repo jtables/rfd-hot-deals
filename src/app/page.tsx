@@ -623,7 +623,7 @@ export default function HotDealsPage() {
   return (
     <div className="min-h-screen flex flex-col bg-white dark:bg-[#141416]">
       {/* Classic single-row Red App Bar */}
-      <header className="sticky top-0 z-30 safe-top bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-md">
+      <header className="sticky top-0 z-30 safe-top safe-x bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-md">
         <div className="max-w-2xl mx-auto h-14 px-2 flex items-center justify-between gap-1">
           {searchOpen ? (
             /* Expandable inline search mode */

@@ -304,7 +304,7 @@ export function DealDetailView({
         }`}
       >
         {/* iOS-style sticky navigation bar */}
-        <header className="safe-top bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-sm shrink-0">
+        <header className="safe-top safe-x bg-[#d32f2f] dark:bg-[#b71c1c] text-white shadow-sm shrink-0">
           <div className="h-12 px-2 flex items-center justify-between gap-1.5 max-w-2xl mx-auto">
             <button
               type="button"

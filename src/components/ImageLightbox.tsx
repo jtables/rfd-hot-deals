@@ -530,75 +530,77 @@ export function ImageLightbox({ src, onClose }: ImageLightboxProps) {
       aria-label="Image viewer"
     >
       {/* Top controls */}
-      <div className="safe-top flex items-center justify-between px-3 py-2.5 text-white shrink-0 z-10">
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex items-center rounded-full bg-white/15 p-0.5">
-            <button
-              type="button"
-              onClick={handleZoomOut}
-              disabled={!isZoomed}
-              className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
-              aria-label="Zoom out"
-              title="Zoom out (-)"
+      <div className="safe-top safe-x shrink-0 z-10">
+        <div className="flex items-center justify-between px-3 py-2.5 text-white">
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center rounded-full bg-white/15 p-0.5">
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                disabled={!isZoomed}
+                className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
+                aria-label="Zoom out"
+                title="Zoom out (-)"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  isZoomed
+                    ? handleReset()
+                    : zoomToPoint(QUICK_ZOOM_SCALE, undefined, undefined, true)
+                }
+                className="px-2 py-1 text-xs font-semibold tabular-nums min-w-[3.2rem] text-center"
+                aria-label={isZoomed ? "Reset zoom to 100%" : "Zoom to 250%"}
+                title={isZoomed ? "Reset zoom (0)" : "Zoom in"}
+              >
+                {zoomPercent}%
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                disabled={scale >= MAX_SCALE - 0.05}
+                className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
+                aria-label="Zoom in"
+                title="Zoom in (+)"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </div>
+
+            {isZoomed && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="p-2 rounded-full bg-white/15 active:bg-white/25"
+                aria-label="Reset zoom"
+                title="Reset zoom (0)"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )}
+
+            <a
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/15 active:bg-white/25 text-xs font-medium"
             >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                isZoomed
-                  ? handleReset()
-                  : zoomToPoint(QUICK_ZOOM_SCALE, undefined, undefined, true)
-              }
-              className="px-2 py-1 text-xs font-semibold tabular-nums min-w-[3.2rem] text-center"
-              aria-label={isZoomed ? "Reset zoom to 100%" : "Zoom to 250%"}
-              title={isZoomed ? "Reset zoom (0)" : "Zoom in"}
-            >
-              {zoomPercent}%
-            </button>
-            <button
-              type="button"
-              onClick={handleZoomIn}
-              disabled={scale >= MAX_SCALE - 0.05}
-              className="p-1.5 rounded-full active:bg-white/20 disabled:opacity-35 transition-opacity"
-              aria-label="Zoom in"
-              title="Zoom in (+)"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
+              Original
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
 
-          {isZoomed && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="p-2 rounded-full bg-white/15 active:bg-white/25"
-              aria-label="Reset zoom"
-              title="Reset zoom (0)"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          )}
-
-          <a
-            href={src}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/15 active:bg-white/25 text-xs font-medium"
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-full bg-white/15 active:bg-white/25"
+            aria-label="Close image"
           >
-            Original
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+            <X className="w-5 h-5" />
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-2 rounded-full bg-white/15 active:bg-white/25"
-          aria-label="Close image"
-        >
-          <X className="w-5 h-5" />
-        </button>
       </div>
 
       {/* Interactive zoom & pan viewport */}
