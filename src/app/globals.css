@@ -101,6 +101,19 @@ body {
   list-style-type: decimal;
 }
 
+.rfd-post-body .posthilit {
+  background-color: #fef08a;
+  color: #18181b;
+  padding: 0 0.2em;
+  border-radius: 0.2rem;
+  font-weight: 600;
+}
+
+.dark .rfd-post-body .posthilit {
+  background-color: rgba(245, 158, 11, 0.32);
+  color: #fde68a;
+}
+
 /* Hide scrollbars on horizontal filter strips */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

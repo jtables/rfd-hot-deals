@@ -15,8 +15,9 @@ export async function GET(
     const { searchParams } = new URL(request.url);
     const page = Number(searchParams.get("page") || "1") || 1;
     const includeTopic = searchParams.get("includeTopic") === "1";
+    const query = searchParams.get("q") || "";
 
-    const data = await getDealPosts(topicId, page, { includeTopic });
+    const data = await getDealPosts(topicId, page, { includeTopic, query });
     return NextResponse.json(data, {
       headers: {
         "Cache-Control": "public, s-maxage=30, stale-while-revalidate=60",

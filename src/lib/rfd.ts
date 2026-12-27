@@ -69,6 +69,7 @@ export interface DealPost {
   votesUp: number;
   votesDown: number;
   attachments: string[];
+  postUrl?: string;
 }
 
 export interface DealsResponse {
@@ -88,6 +89,8 @@ export interface DealDetailResponse {
   topicId: number;
   page: number;
   totalPages: number;
+  totalMatches?: number | null;
+  query?: string;
   posts: DealPost[];
   topic?: DealItem | null;
 }
@@ -99,6 +102,12 @@ const REQUEST_HEADERS: HeadersInit = {
   Accept: "application/json",
   "User-Agent":
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+};
+
+const WEB_SEARCH_HEADERS: HeadersInit = {
+  Accept: "text/html,application/xhtml+xml",
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 };
 
 interface RawRfdTopic {
@@ -285,7 +294,395 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#039;/g, "'")
-    .replace(/&#39;/g, "'");
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&middot;/g, "·")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    });
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+/**
+ * Parses RFD web timestamps like "Dec 26th, 2026 6:13 pm" (Eastern Time) into ISO strings.
+ */
+function parseRfdWebDate(raw: string | undefined): string {
+  if (!raw) return new Date().toISOString();
+  const cleaned = raw.trim().replace(/\s+/g, " ");
+  const m = cleaned.match(
+    /^([A-Za-z]{3})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+(\d{1,2}):(\d{2})\s*(am|pm)$/i
+  );
+  if (!m) {
+    const parsed = Date.parse(cleaned.replace(/(\d+)(?:st|nd|rd|th)/i, "$1"));
+    return Number.isFinite(parsed)
+      ? new Date(parsed).toISOString()
+      : new Date().toISOString();
+  }
+
+  const month = MONTH_INDEX[m[1].toLowerCase()];
+  const day = Number(m[2]);
+  const year = Number(m[3]);
+  let hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const ampm = m[6].toLowerCase();
+  if (month === undefined) return new Date().toISOString();
+
+  if (ampm === "pm" && hour < 12) hour += 12;
+  if (ampm === "am" && hour === 12) hour = 0;
+
+  // Approximate UTC then adjust using America/Toronto offset (GMT-5 / GMT-4)
+  const approxUtc = new Date(Date.UTC(year, month, day, hour + 5, minute));
+  let offsetHours = -5;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Toronto",
+      timeZoneName: "shortOffset",
+    }).formatToParts(approxUtc);
+    const tzName = parts.find((p) => p.type === "timeZoneName")?.value || "";
+    const tzMatch = tzName.match(/GMT([+-]\d+)/i);
+    if (tzMatch) {
+      offsetHours = Number(tzMatch[1]);
+    }
+  } catch {
+    // Fallback to EST (-5)
+  }
+
+  const utcMs = Date.UTC(year, month, day, hour - offsetHours, minute);
+  return new Date(utcMs).toISOString();
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+}
+
+function splitDealerPrefix(fullTitle: string): { dealer: string; title: string } {
+  const m = fullTitle.match(/^\[([^\]]{1,50})\]\s+(.+)$/);
+  if (m) {
+    return { dealer: m[1].trim(), title: m[2].trim() };
+  }
+  return { dealer: "", title: fullTitle };
+}
+
+interface WebSearchTopicsResult {
+  deals: DealItem[];
+  totalResults: number;
+  totalPages: number;
+  perPage: number;
+}
+
+const WEB_TOPICS_PER_PAGE = 44;
+
+/**
+ * Queries RFD's native `search.php` with `terms=all` (true AND across all words,
+ * including 2-character tokens like "17" in "iPhone 17 pro").
+ * Unlike `/api/search/topics` (which always ORs words), this returns exact matches.
+ */
+async function fetchRfdWebSearchTopics(
+  query: string,
+  page: number,
+  forumId = 9
+): Promise<WebSearchTopicsResult> {
+  const safePage = Math.max(1, page);
+  const start = (safePage - 1) * WEB_TOPICS_PER_PAGE;
+  const params = new URLSearchParams({
+    keywords: query,
+    terms: "all",
+    sc: "0",
+    sf: "all",
+    sr: "topics",
+    sk: "t",
+    sd: "d",
+    start: String(start),
+  });
+  if (forumId > 0) {
+    params.append("fid[]", String(forumId));
+  }
+
+  const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
+    headers: WEB_SEARCH_HEADERS,
+    next: { revalidate: 30 },
+  });
+
+  if (!res.ok) {
+    throw new Error(`RFD Search returned ${res.status}`);
+  }
+
+  const html = await res.text();
+  const totalMatch = html.match(/Search found\s+([\d,]+)\s+match/i);
+  const totalResults = totalMatch
+    ? Number(totalMatch[1].replace(/,/g, "")) || 0
+    : 0;
+
+  const perPageMatch = html.match(/data-per-page=(\d+)/i);
+  const perPage = perPageMatch
+    ? Number(perPageMatch[1]) || WEB_TOPICS_PER_PAGE
+    : WEB_TOPICS_PER_PAGE;
+
+  const pageOfMatch = html.match(
+    /Page\s*(?:<strong>)?(\d+)(?:<\/strong>)?\s*of\s*(?:<strong>)?(\d+)(?:<\/strong>)?/i
+  );
+  const totalPages = pageOfMatch
+    ? Number(pageOfMatch[2]) || 1
+    : totalResults > 0
+    ? Math.ceil(totalResults / perPage)
+    : 0;
+
+  // Split by `<li class="row thread_item"` to parse each result card cleanly
+  const chunks = html.split(/<li class="row thread_item"/i).slice(1);
+  const deals: DealItem[] = [];
+  const seen = new Set<number>();
+
+  for (const chunk of chunks) {
+    const idMatch = chunk.match(/data-thread-id=["']?(\d+)/i);
+    if (!idMatch) continue;
+    const id = Number(idMatch[1]);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const linkMatch = chunk.match(
+      /<a\s+href=["']?([^"'\s>]+)["']?\s+class=["']?topic_title_link["']?[^>]*>([\s\S]*?)<\/a>/i
+    );
+    if (!linkMatch) continue;
+
+    const rawHref = decodeHtmlEntities(linkMatch[1]);
+    const fullTitle = stripTags(linkMatch[2]);
+    if (!fullTitle) continue;
+
+    const { dealer: prefixDealer, title } = splitDealerPrefix(fullTitle);
+    const slugMatch = rawHref.match(/^\/?([^/?#]+)-\d+\/?$/);
+    const dealer = prefixDealer || inferDealerFromSlug(title, slugMatch?.[1]);
+
+    const scoreRaw = chunk
+      .match(/<div class=["']?thread_score["']?[^>]*>([^<]*)<\/div>/i)?.[1]
+      ?.trim();
+    const score = scoreRaw ? Number(scoreRaw.replace(/\+/g, "")) || 0 : 0;
+
+    const repliesRaw = chunk
+      .match(/<li class=["']?replies["']?[^>]*>([\d,]+)<\/li>/i)?.[1]
+      ?.replace(/,/g, "");
+    const totalReplies = repliesRaw ? Number(repliesRaw) || 0 : 0;
+
+    const viewsRaw = chunk
+      .match(/<li class=["']?views["']?[^>]*>([\d,]+)<\/li>/i)?.[1]
+      ?.replace(/,/g, "");
+    const totalViews = viewsRaw ? Number(viewsRaw) || 0 : 0;
+
+    const firstPostRaw = chunk.match(
+      /<span class=["']?first_post_time["']?[^>]*>([^<]+)<\/span>/i
+    )?.[1];
+    const lastPostRaw = chunk.match(
+      /<p class=["']?last_post_time["']?[^>]*>\s*([^<]+)/i
+    )?.[1];
+
+    const postTime = parseRfdWebDate(firstPostRaw);
+    const lastPostTime = lastPostRaw ? parseRfdWebDate(lastPostRaw) : postTime;
+
+    const normalizedPath = rawHref.startsWith("http")
+      ? rawHref
+      : `${RFD_WEB_BASE}/${rawHref.replace(/^\/+/, "")}`;
+
+    deals.push({
+      id,
+      title,
+      dealer,
+      price: "",
+      originalPrice: "",
+      saleInfo: "",
+      savings: "",
+      categoryId: null,
+      categoryName: "Hot Deal",
+      score,
+      votesUp: 0,
+      votesDown: 0,
+      totalReplies,
+      totalViews,
+      postTime,
+      lastPostTime,
+      image: null,
+      coverImage: null,
+      webUrl: normalizedPath,
+      dealUrl: null,
+      isSticky: false,
+      expiresAt: null,
+    });
+  }
+
+  return { deals, totalResults, totalPages, perPage };
+}
+
+const WEB_POSTS_PER_PAGE = 20;
+
+/**
+ * Linkifies plain-text URLs inside RFD `search.php` post summaries while preserving
+ * `<span class="posthilit">...</span>` highlight tags.
+ */
+function formatSearchPostSummary(summaryHtml: string): string {
+  // Keep only <span class=posthilit>...</span> tags and text
+  const cleaned = summaryHtml
+    .replace(/<span\s+class=["']?posthilit["']?[^>]*>/gi, "[[H_START]]")
+    .replace(/<\/span>/gi, "[[H_END]]")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  const escaped = decodeHtmlEntities(cleaned)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n+/g, "<br />");
+
+  // Linkify http(s) URLs that aren't broken by highlight markers
+  const withLinks = escaped.replace(
+    /(https?:\/\/[^\s<]+)/gi,
+    (match) => {
+      const cleanHref = match
+        .replace(/\[\[H_START\]\]|\[\[H_END\]\]/g, "")
+        .replace(/[.,;:!?)]+$/, "");
+      const trailing = match.slice(
+        match.length - (match.replace(/\[\[H_START\]\]|\[\[H_END\]\]/g, "").length - cleanHref.length)
+      );
+      const display = match.slice(0, match.length - trailing.length);
+      return `<a href="${cleanHref}" target="_blank" rel="noopener noreferrer">${display}</a>${trailing}`;
+    }
+  );
+
+  return withLinks
+    .replace(/\[\[H_START\]\]/g, '<span class="posthilit">')
+    .replace(/\[\[H_END\]\]/g, "</span>");
+}
+
+/**
+ * Searches posts inside a specific thread via RFD's `search.php?t=<topicId>&sr=posts&terms=all&ch=0`.
+ */
+async function fetchRfdThreadSearchPosts(
+  topicId: number,
+  query: string,
+  page: number
+): Promise<{
+  posts: DealPost[];
+  page: number;
+  totalPages: number;
+  totalMatches: number;
+}> {
+  const safePage = Math.max(1, page);
+  const start = (safePage - 1) * WEB_POSTS_PER_PAGE;
+  const params = new URLSearchParams({
+    keywords: query,
+    terms: "all",
+    t: String(topicId),
+    sf: "all",
+    sr: "posts",
+    ch: "0",
+    sk: "t",
+    sd: "d",
+    start: String(start),
+  });
+
+  const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
+    headers: WEB_SEARCH_HEADERS,
+    next: { revalidate: 30 },
+  });
+
+  if (!res.ok) {
+    throw new Error(`RFD Thread Search returned ${res.status}`);
+  }
+
+  const html = await res.text();
+  const totalMatch = html.match(/Search found\s+([\d,]+)\s+match/i);
+  const totalMatches = totalMatch
+    ? Number(totalMatch[1].replace(/,/g, "")) || 0
+    : 0;
+
+  const pageOfMatch = html.match(
+    /Page\s*(?:<strong>)?(\d+)(?:<\/strong>)?\s*of\s*(?:<strong>)?(\d+)(?:<\/strong>)?/i
+  );
+  const totalPages = pageOfMatch
+    ? Math.max(1, Number(pageOfMatch[2]) || 1)
+    : Math.max(1, Math.ceil(totalMatches / WEB_POSTS_PER_PAGE));
+
+  const chunks = html.split(/<li class="row post_item">/i).slice(1);
+  const posts: DealPost[] = [];
+  const seen = new Set<number>();
+
+  for (const rawChunk of chunks) {
+    // Trim chunk at end of post item (before pagination or sidebar)
+    const endIdx = rawChunk.search(/<div class=pagination>|<div id=header_billboard_bottom>/i);
+    const chunk = endIdx !== -1 ? rawChunk.slice(0, endIdx) : rawChunk;
+
+    const subjectMatch = chunk.match(
+      /<a\s+href=["']?([^"'\s>]+#p(\d+))["']?\s+class=["']?post_subject_link["']?/i
+    );
+    const postId = subjectMatch ? Number(subjectMatch[2]) : 0;
+    if (!postId || seen.has(postId)) continue;
+    seen.add(postId);
+
+    const rawHref = subjectMatch ? decodeHtmlEntities(subjectMatch[1]) : "";
+    const postUrl = rawHref.startsWith("http")
+      ? rawHref
+      : rawHref
+      ? `${RFD_WEB_BASE}/${rawHref.replace(/^\/+/, "")}`
+      : undefined;
+
+    const authorMatch = chunk.match(
+      /class=["']?(?:username|username-coloured)["']?[^>]*>([^<]+)</i
+    );
+    const authorName = authorMatch
+      ? decodeHtmlEntities(authorMatch[1].trim())
+      : "RFD Member";
+
+    const authorIdMatch = chunk.match(/mode=viewprofile(?:&amp;|&)u=(\d+)/i);
+    const authorId = authorIdMatch ? Number(authorIdMatch[1]) || 0 : 0;
+
+    const dateMatch = chunk.match(
+      /<li class=["']?post_meta_small_post_date["']?[^>]*>([^<]+)<\/li>/i
+    );
+    const postTime = parseRfdWebDate(dateMatch?.[1]);
+
+    const summaryMatch = chunk.match(
+      /<p class=["']?post_summary["']?[^>]*>([\s\S]*?)<\/p>/i
+    );
+    const bodyHtml = summaryMatch
+      ? formatSearchPostSummary(summaryMatch[1])
+      : "";
+
+    posts.push({
+      id: postId,
+      number: 0,
+      authorId,
+      authorName,
+      postTime,
+      bodyHtml,
+      votesUp: 0,
+      votesDown: 0,
+      attachments: [],
+      postUrl,
+    });
+  }
+
+  return {
+    posts,
+    page: safePage,
+    totalPages,
+    totalMatches,
+  };
 }
 
 /**
@@ -323,41 +720,6 @@ async function fetchRfdPage(
 
   if (!res.ok) {
     throw new Error(`RFD API returned ${res.status}`);
-  }
-
-  return (await res.json()) as RawRfdTopicsResponse;
-}
-
-/**
- * Native RFD full-text topic search scoped to the active forum (Hot Deals = 9 by default).
- * RFD requires `per_page` to be strictly between 6 and 39, and `forum_id[]` as an array param.
- */
-async function fetchRfdSearchPage(
-  query: string,
-  page: number,
-  perPage: number,
-  forumId = 9
-): Promise<RawRfdTopicsResponse> {
-  const clampedPerPage = Math.min(39, Math.max(6, perPage));
-  const params = new URLSearchParams({
-    text: query,
-    per_page: String(clampedPerPage),
-    page: String(page),
-  });
-  if (forumId > 0) {
-    params.append("forum_id[]", String(forumId));
-  }
-
-  const res = await fetch(
-    `${RFD_API_BASE}/search/topics?${params.toString()}`,
-    {
-      headers: REQUEST_HEADERS,
-      next: { revalidate: 30 },
-    }
-  );
-
-  if (!res.ok) {
-    throw new Error(`RFD Search API returned ${res.status}`);
   }
 
   return (await res.json()) as RawRfdTopicsResponse;
@@ -413,51 +775,38 @@ export async function getHotDeals(options: {
   let totalResults: number | null = null;
 
   if (query.length > 0) {
-    // RFD's full-text search ignores queries whose words are all < 3 chars (e.g. "TV", "LG").
+    // RFD's search engine ignores queries whose words are all < 3 chars (e.g. "TV", "LG").
     // Fall back to filtering recent pages only when no token has >= 3 characters.
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
     const canUseServerSearch = terms.some((t) => t.length >= 3);
 
     if (canUseServerSearch) {
       if (sort === "newest") {
-        const perPage = 25;
-        const raw = await fetchRfdSearchPage(query, page, perPage, forumId);
-        deals = (raw.topics || []).map(normalizeTopic);
+        const res = await fetchRfdWebSearchTopics(query, page, forumId);
+        deals = res.deals;
         if (hideSticky) {
           deals = deals.filter((d) => !d.isSticky);
         }
-        totalResults =
-          typeof raw.pager?.total === "number" && raw.pager.total >= 0
-            ? raw.pager.total
-            : deals.length;
-        totalPages =
-          typeof raw.pager?.total_pages === "number" && raw.pager.total_pages >= 0
-            ? raw.pager.total_pages
-            : deals.length > 0
-            ? page
-            : 0;
+        totalResults = res.totalResults;
+        totalPages = res.totalPages;
         hasMore = totalPages > 0 ? page < totalPages : false;
       } else {
-        // RFD's search API always orders by recency; fetch up to 3 deep search pages
-        // (up to 117 matching threads across the forum archive) in parallel to rank cleanly.
+        // RFD's search.php orders by latest activity; fetch up to 3 pages
+        // (up to 132 exact AND-matched threads) in parallel to rank by Hot / Votes / Replies.
         const results = await Promise.allSettled(
-          [1, 2, 3].map((p) => fetchRfdSearchPage(query, p, 39, forumId))
+          [1, 2, 3].map((p) => fetchRfdWebSearchTopics(query, p, forumId))
         );
 
         const seen = new Set<number>();
         for (const r of results) {
           if (r.status === "fulfilled") {
-            if (
-              totalResults === null &&
-              typeof r.value.pager?.total === "number" &&
-              r.value.pager.total >= 0
-            ) {
-              totalResults = r.value.pager.total;
+            if (totalResults === null) {
+              totalResults = r.value.totalResults;
             }
-            for (const rawTopic of r.value.topics || []) {
-              if (!seen.has(rawTopic.topic_id)) {
-                seen.add(rawTopic.topic_id);
-                deals.push(normalizeTopic(rawTopic));
+            for (const deal of r.value.deals) {
+              if (!seen.has(deal.id)) {
+                seen.add(deal.id);
+                deals.push(deal);
               }
             }
           }
@@ -578,9 +927,48 @@ function sanitizePostHtml(html: string): string {
 export async function getDealPosts(
   topicId: number,
   page = 1,
-  options?: { includeTopic?: boolean }
+  options?: { includeTopic?: boolean; query?: string }
 ): Promise<DealDetailResponse> {
   const safePage = Math.max(1, page);
+  const cleanQuery = (options?.query || "").trim();
+
+  if (cleanQuery.length > 0) {
+    const terms = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const canUseServerSearch = terms.some((t) => t.length >= 3);
+
+    if (canUseServerSearch) {
+      const [searchRes, topic] = await Promise.all([
+        fetchRfdThreadSearchPosts(topicId, cleanQuery, safePage),
+        options?.includeTopic ? fetchTopicDetail(topicId) : Promise.resolve(undefined),
+      ]);
+
+      return {
+        topicId,
+        page: searchRes.page,
+        totalPages: searchRes.totalPages,
+        totalMatches: searchRes.totalMatches,
+        query: cleanQuery,
+        posts: searchRes.posts,
+        ...(topic !== undefined ? { topic } : {}),
+      };
+    }
+
+    // For 1–2 char queries (e.g. "TV", "LG"), fetch page 1 posts and filter locally
+    const base = await getDealPosts(topicId, safePage, {
+      includeTopic: options?.includeTopic,
+    });
+    const filtered = base.posts.filter((p) => {
+      const plain = stripTags(p.bodyHtml).toLowerCase();
+      return terms.every((t) => plain.includes(t));
+    });
+    return {
+      ...base,
+      posts: filtered,
+      totalMatches: filtered.length,
+      query: cleanQuery,
+    };
+  }
+
   const [res, topic] = await Promise.all([
     fetch(`${RFD_API_BASE}/topics/${topicId}/posts?per_page=15&page=${safePage}`, {
       headers: REQUEST_HEADERS,

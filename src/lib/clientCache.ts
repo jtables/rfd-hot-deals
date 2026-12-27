@@ -91,15 +91,16 @@ export function prefetchDeals(p: DealsQueryParams): void {
   });
 }
 
-function buildPostsKey(topicId: number, page: number): string {
-  return `${topicId}|${page}`;
+function buildPostsKey(topicId: number, page: number, query = ""): string {
+  return `${topicId}|${page}|${query.trim().toLowerCase()}`;
 }
 
 export function getCachedPosts(
   topicId: number,
-  page: number
+  page: number,
+  query = ""
 ): DealDetailResponse | null {
-  const key = buildPostsKey(topicId, page);
+  const key = buildPostsKey(topicId, page, query);
   const entry = postsCache.get(key);
   if (!entry) return null;
   if (Date.now() - entry.timestamp > CACHE_TTL_MS) {
@@ -112,11 +113,12 @@ export function getCachedPosts(
 export async function fetchPostsCached(
   topicId: number,
   page: number,
-  options?: { bypassCache?: boolean; includeTopic?: boolean }
+  options?: { bypassCache?: boolean; includeTopic?: boolean; query?: string }
 ): Promise<DealDetailResponse> {
-  const key = buildPostsKey(topicId, page);
+  const q = (options?.query || "").trim();
+  const key = buildPostsKey(topicId, page, q);
   if (!options?.bypassCache) {
-    const cached = getCachedPosts(topicId, page);
+    const cached = getCachedPosts(topicId, page, q);
     if (cached && (!options?.includeTopic || cached.topic !== undefined)) {
       return cached;
     }
@@ -124,10 +126,14 @@ export async function fetchPostsCached(
     if (inflight && !options?.includeTopic) return inflight;
   }
 
-  const query = options?.includeTopic
-    ? `?page=${page}&includeTopic=1`
-    : `?page=${page}`;
-  const promise = fetch(`/api/deals/${topicId}${query}`)
+  const params = new URLSearchParams({ page: String(page) });
+  if (options?.includeTopic) {
+    params.set("includeTopic", "1");
+  }
+  if (q) {
+    params.set("q", q);
+  }
+  const promise = fetch(`/api/deals/${topicId}?${params.toString()}`)
     .then(async (res) => {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -144,11 +150,15 @@ export async function fetchPostsCached(
   return promise;
 }
 
-export function prefetchPosts(topicId: number, page: number): void {
-  if (getCachedPosts(topicId, page)) return;
-  const key = buildPostsKey(topicId, page);
+export function prefetchPosts(
+  topicId: number,
+  page: number,
+  query = ""
+): void {
+  if (getCachedPosts(topicId, page, query)) return;
+  const key = buildPostsKey(topicId, page, query);
   if (postsInFlight.has(key)) return;
-  fetchPostsCached(topicId, page).catch(() => {
+  fetchPostsCached(topicId, page, { query }).catch(() => {
     // Ignore background prefetch errors
   });
 }

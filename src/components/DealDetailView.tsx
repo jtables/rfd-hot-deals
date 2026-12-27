@@ -24,6 +24,7 @@ import {
   History,
   X,
   ZoomIn,
+  Search,
 } from "lucide-react";
 
 interface DealDetailViewProps {
@@ -33,6 +34,7 @@ interface DealDetailViewProps {
   isSaved?: boolean;
   onToggleSave?: (deal: DealItem) => void;
   initialResumePage?: number | null;
+  initialSearchQuery?: string;
   onPageVisited?: (dealId: number, page: number, totalReplies: number) => void;
   onClose: () => void;
 }
@@ -44,13 +46,19 @@ export function DealDetailView({
   isSaved = false,
   onToggleSave,
   initialResumePage = null,
+  initialSearchQuery = "",
   onPageVisited,
   onClose,
 }: DealDetailViewProps) {
+  const trimmedSearchQuery = initialSearchQuery.trim();
   const [activeDeal, setActiveDeal] = useState<DealItem>(deal);
   const [posts, setPosts] = useState<DealPost[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [totalMatches, setTotalMatches] = useState<number | null>(null);
+  const [filterBySearch, setFilterBySearch] = useState<boolean>(
+    trimmedSearchQuery.length > 0
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dragX, setDragX] = useState(0);
@@ -80,11 +88,15 @@ export function DealDetailView({
     locked: "none",
   });
 
+  const activeFilterQuery = filterBySearch ? trimmedSearchQuery : "";
+
   useEffect(() => {
     setActiveDeal(deal);
     setPage(1);
     setDismissedResume(false);
-  }, [deal]);
+    setFilterBySearch(trimmedSearchQuery.length > 0);
+    setTotalMatches(null);
+  }, [deal, trimmedSearchQuery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,9 +112,12 @@ export function DealDetailView({
       deal.votesUp === 0 &&
       deal.votesDown === 0;
 
-    const cached = getCachedPosts(deal.id, page);
+    const cached = getCachedPosts(deal.id, page, activeFilterQuery);
     if (cached && (!needsTopicHydration || cached.topic !== undefined)) {
       setPosts(cached.posts);
+      setTotalMatches(
+        typeof cached.totalMatches === "number" ? cached.totalMatches : null
+      );
       if (cached.topic) {
         setActiveDeal((prev) => ({
           ...prev,
@@ -114,18 +129,26 @@ export function DealDetailView({
       setTotalPages(nextTotal);
       setLoading(false);
       scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-      onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+      if (!activeFilterQuery) {
+        onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+      }
       if (page < nextTotal) {
-        prefetchPosts(deal.id, page + 1);
+        prefetchPosts(deal.id, page + 1, activeFilterQuery);
       }
       return;
     }
 
     setLoading(true);
-    fetchPostsCached(deal.id, page, { includeTopic: needsTopicHydration })
+    fetchPostsCached(deal.id, page, {
+      includeTopic: needsTopicHydration,
+      query: activeFilterQuery,
+    })
       .then((data) => {
         if (cancelled) return;
         setPosts(data.posts);
+        setTotalMatches(
+          typeof data.totalMatches === "number" ? data.totalMatches : null
+        );
         if (data.topic) {
           setActiveDeal((prev) => ({
             ...prev,
@@ -136,9 +159,11 @@ export function DealDetailView({
         const nextTotal = Math.max(1, data.totalPages);
         setTotalPages(nextTotal);
         scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-        onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+        if (!activeFilterQuery) {
+          onPageVisitedRef.current?.(deal.id, page, deal.totalReplies);
+        }
         if (page < nextTotal) {
-          prefetchPosts(deal.id, page + 1);
+          prefetchPosts(deal.id, page + 1, activeFilterQuery);
         }
       })
       .catch((err) => {
@@ -152,7 +177,17 @@ export function DealDetailView({
     return () => {
       cancelled = true;
     };
-  }, [deal.id, deal.totalReplies, deal.dealUrl, deal.price, deal.coverImage, deal.votesUp, deal.votesDown, page]);
+  }, [
+    deal.id,
+    deal.totalReplies,
+    deal.dealUrl,
+    deal.price,
+    deal.coverImage,
+    deal.votesUp,
+    deal.votesDown,
+    page,
+    activeFilterQuery,
+  ]);
 
   async function handleShare() {
     const shareData = {
@@ -294,6 +329,7 @@ export function DealDetailView({
 
   const backdropOpacity = Math.max(0, 0.35 * (1 - dragX / 360));
   const showResumeBanner =
+    !activeFilterQuery &&
     !dismissedResume &&
     page === 1 &&
     initialResumePage !== null &&
@@ -467,6 +503,43 @@ export function DealDetailView({
               )}
             </div>
 
+            {/* In-thread search filter bar (enabled by default when opened from search) */}
+            {trimmedSearchQuery.length > 0 && (
+              <div className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-amber-500/12 dark:bg-amber-500/15 border border-amber-500/25 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-zinc-800 dark:text-zinc-100">
+                  <Search className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  {activeFilterQuery ? (
+                    <span className="truncate">
+                      Matching <strong>&ldquo;{activeFilterQuery}&rdquo;</strong>
+                      {!loading && totalMatches !== null && (
+                        <span className="text-zinc-500 dark:text-zinc-400">
+                          {" "}
+                          ({totalMatches.toLocaleString()}{" "}
+                          {totalMatches === 1 ? "post" : "posts"})
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="truncate text-zinc-600 dark:text-zinc-300">
+                      Showing all thread posts
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage(1);
+                    setFilterBySearch((prev) => !prev);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 text-xs font-semibold shrink-0 shadow-xs active:opacity-80"
+                >
+                  {activeFilterQuery
+                    ? "Show all posts"
+                    : `Filter "${trimmedSearchQuery}"`}
+                </button>
+              </div>
+            )}
+
             {/* Resume reading banner */}
             {showResumeBanner && (
               <div className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-[#26a69a]/12 dark:bg-[#26a69a]/15 border border-[#26a69a]/25 flex items-center justify-between gap-2">
@@ -532,6 +605,25 @@ export function DealDetailView({
                   <ExternalLink className="w-4 h-4" />
                 </a>
               </div>
+            ) : activeFilterQuery && posts.length === 0 ? (
+              <div className="p-8 text-center">
+                <p className="text-sm font-medium text-zinc-700 dark:text-zinc-200 mb-1">
+                  No single post matched all terms of &ldquo;{activeFilterQuery}&rdquo;.
+                </p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-4">
+                  The search terms may be split across the deal title and different replies.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage(1);
+                    setFilterBySearch(false);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-xs font-semibold active:opacity-85"
+                >
+                  Show all posts
+                </button>
+              </div>
             ) : (
               <div className="divide-y divide-zinc-200 dark:divide-zinc-800 mt-2">
                 {posts.map((post, idx) => {
@@ -579,14 +671,26 @@ export function DealDetailView({
                               )}
                             </span>
                           )}
-                          <span>#{post.number}</span>
+                          {post.number > 0 ? (
+                            <span>#{post.number}</span>
+                          ) : post.postUrl ? (
+                            <a
+                              href={post.postUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#d32f2f] dark:text-red-400 hover:underline font-medium"
+                            >
+                              Post ↗
+                            </a>
+                          ) : null}
                           <span>•</span>
                           <span>{formatRelativeTime(post.postTime)}</span>
                         </div>
                       </div>
 
                       {/* Cover image on OP */}
-                      {page === 1 &&
+                      {!activeFilterQuery &&
+                        page === 1 &&
                         idx === 0 &&
                         post.number === 1 &&
                         activeDeal.coverImage && (
