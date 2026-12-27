@@ -390,12 +390,25 @@ function sanitizeSearchQuery(query: string): string {
   return query.replace(/[“”„‟"‘’']/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function extractQueryTerms(query: string): string[] {
+interface QueryToken {
+  clean: string;
+  hadDollar: boolean;
+}
+
+function extractQueryTokenObjects(query: string): QueryToken[] {
   return sanitizeSearchQuery(query)
     .toLowerCase()
     .split(/\s+/)
-    .map((t) => t.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, ""))
-    .filter(Boolean);
+    .map((raw) => {
+      const hadDollar = raw.startsWith("$");
+      const clean = raw.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+      return { clean, hadDollar };
+    })
+    .filter((t) => t.clean.length > 0);
+}
+
+function extractQueryTerms(query: string): string[] {
+  return extractQueryTokenObjects(query).map((t) => t.clean);
 }
 
 function isShortOrNumericToken(token: string): boolean {
@@ -405,17 +418,21 @@ function isShortOrNumericToken(token: string): boolean {
 /**
  * Checks whether `plainText` contains every whitespace-separated term in `query`.
  * Uses alphanumeric boundary matching for short (<=2 char) or purely numeric tokens
- * (e.g. "17", "lg", "tv") so "17" won't falsely match "175gb" or "$1799".
+ * (e.g. "17", "lg", "tv") and avoids matching prices like "$17" unless the user typed "$17".
  */
 function textMatchesAllTerms(plainText: string, query: string): boolean {
   const lower = plainText.toLowerCase();
-  const terms = extractQueryTerms(query);
-  if (terms.length === 0) return true;
-  return terms.every((t) => {
-    if (isShortOrNumericToken(t)) {
-      return new RegExp(`(?<![a-z0-9])${escapeRegExp(t)}(?![a-z0-9])`, "i").test(lower);
+  const tokens = extractQueryTokenObjects(query);
+  if (tokens.length === 0) return true;
+  return tokens.every(({ clean, hadDollar }) => {
+    if (/^\d+$/.test(clean)) {
+      const prefix = hadDollar ? "(?<![a-z0-9])" : "(?<![a-z0-9$])";
+      return new RegExp(`${prefix}${escapeRegExp(clean)}(?![a-z0-9])`, "i").test(lower);
     }
-    return lower.includes(t);
+    if (clean.length <= 2) {
+      return new RegExp(`(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`, "i").test(lower);
+    }
+    return lower.includes(clean);
   });
 }
 
@@ -492,7 +509,8 @@ const WEB_TOPICS_PER_PAGE = 44;
 async function fetchRfdWebSearchTopics(
   query: string,
   page: number,
-  forumId = 9
+  forumId = 9,
+  searchField: "all" | "titleonly" = "all"
 ): Promise<WebSearchTopicsResult> {
   const safePage = Math.max(1, page);
   const start = (safePage - 1) * WEB_TOPICS_PER_PAGE;
@@ -501,7 +519,7 @@ async function fetchRfdWebSearchTopics(
     keywords: cleanKeywords,
     terms: "all",
     sc: "0",
-    sf: "all",
+    sf: searchField,
     sr: "topics",
     sk: "t",
     sd: "d",
@@ -661,6 +679,261 @@ function formatSearchPostSummary(summaryHtml: string): string {
   return withLinks
     .replace(/\[\[H_START\]\]/g, '<span class="posthilit">')
     .replace(/\[\[H_END\]\]/g, "</span>");
+}
+
+interface ForumPostSearchHit {
+  topicId: number;
+  dealer: string;
+  title: string;
+  webUrl: string;
+  postTime: string;
+  haystack: string;
+}
+
+/**
+ * Fetches one page of forum-wide matching posts from RFD `search.php?sr=posts&ch=0`
+ * so multi-word queries can be strictly verified against the actual post text
+ * (eliminating false positives from RFD dropping <=2 char words like "17", "lg", "tv"
+ * or matching words scattered across unrelated replies).
+ */
+async function fetchRfdWebSearchForumPosts(
+  query: string,
+  page: number,
+  forumId = 9
+): Promise<ForumPostSearchHit[]> {
+  const safePage = Math.max(1, page);
+  const start = (safePage - 1) * WEB_POSTS_PER_PAGE;
+  const cleanKeywords = sanitizeSearchQuery(query) || query.trim();
+  const params = new URLSearchParams({
+    keywords: cleanKeywords,
+    terms: "all",
+    sc: "0",
+    sf: "all",
+    sr: "posts",
+    ch: "0",
+    sk: "t",
+    sd: "d",
+    start: String(start),
+  });
+  if (forumId > 0) {
+    params.append("fid[]", String(forumId));
+  }
+
+  const res = await fetch(`${RFD_WEB_BASE}/search.php?${params.toString()}`, {
+    headers: WEB_SEARCH_HEADERS,
+    next: { revalidate: 30 },
+  });
+  if (!res.ok) return [];
+
+  const html = await res.text();
+  const chunks = html.split(/<li class="row post_item">/i).slice(1);
+  const hits: ForumPostSearchHit[] = [];
+
+  for (const rawChunk of chunks) {
+    const endIdx = rawChunk.search(
+      /<div class=pagination>|<div id=header_billboard_bottom>/i
+    );
+    const chunk = endIdx !== -1 ? rawChunk.slice(0, endIdx) : rawChunk;
+
+    const subjectMatch = chunk.match(
+      /<a\s+href=["']?([^"'\s>]+-(\d+)\/?#p(\d+))["']?\s+class=["']?post_subject_link["']?[^>]*>([\s\S]*?)<\/a>/i
+    );
+    if (!subjectMatch) continue;
+    const topicId = Number(subjectMatch[2]) || 0;
+    if (!topicId) continue;
+
+    const rawHref = decodeHtmlEntities(subjectMatch[1]).replace(/#p\d+$/, "");
+    const subjectText = stripTags(subjectMatch[4]);
+    const isOpSubject = !/^(\[[^\]]{1,50}\]\s+)?re:\s*/i.test(subjectText);
+    const cleanFullTitle = subjectText.replace(
+      /^(\[[^\]]{1,50}\]\s+)?re:\s*/i,
+      "$1"
+    );
+    const { dealer: prefixDealer, title } = splitDealerPrefix(cleanFullTitle);
+    const slugMatch = rawHref.match(/^\/?([^/?#]+)-\d+\/?$/);
+    const dealer = prefixDealer || inferDealerFromSlug(title, slugMatch?.[1]);
+
+    const summaryMatch = chunk.match(
+      /<p class=["']?post_summary["']?[^>]*>([\s\S]*?)<\/p>/i
+    );
+    const bodyText = summaryMatch ? stripTags(summaryMatch[1]) : "";
+    const haystack = isOpSubject ? `${cleanFullTitle} ${bodyText}` : bodyText;
+
+    const dateMatch = chunk.match(
+      /<li class=["']?post_meta_small_post_date["']?[^>]*>([^<]+)<\/li>/i
+    );
+    const postTime = parseRfdWebDate(dateMatch?.[1]);
+
+    const webUrl = rawHref.startsWith("http")
+      ? rawHref
+      : `${RFD_WEB_BASE}/${rawHref.replace(/^\/+/, "")}`;
+
+    hits.push({
+      topicId,
+      dealer,
+      title,
+      webUrl,
+      postTime,
+      haystack,
+    });
+  }
+
+  return hits;
+}
+
+/**
+ * Verified deep search for multi-word queries (e.g. "iPhone 17", "iPhone 17 pro", "LG OLED",
+ * "AirPods Pro"). Combines `sf=titleonly` topic results + `sr=posts` full-body results in
+ * parallel and strictly verifies EVERY returned deal actually contains all query terms
+ * (including <=2 char tokens like "17", "lg", "tv" that RFD's search index silently drops).
+ */
+async function searchVerifiedMultiWordDeals(
+  query: string,
+  forumId: number,
+  hideSticky: boolean,
+  sort: SortOption
+): Promise<DealItem[]> {
+  const [
+    titleP1,
+    titleP2,
+    allTopicsP1,
+    postsP1,
+    postsP2,
+    postsP3,
+    postsP4,
+  ] = await Promise.allSettled([
+    fetchRfdWebSearchTopics(query, 1, forumId, "titleonly"),
+    fetchRfdWebSearchTopics(query, 2, forumId, "titleonly"),
+    fetchRfdWebSearchTopics(query, 1, forumId, "all"),
+    fetchRfdWebSearchForumPosts(query, 1, forumId),
+    fetchRfdWebSearchForumPosts(query, 2, forumId),
+    fetchRfdWebSearchForumPosts(query, 3, forumId),
+    fetchRfdWebSearchForumPosts(query, 4, forumId),
+  ]);
+
+  // Lookup table of full topic metadata (score, replies, views, postTime) from sr=topics
+  const topicMetaMap = new Map<number, DealItem>();
+  for (const r of [titleP1, titleP2, allTopicsP1]) {
+    if (r.status === "fulfilled") {
+      for (const d of r.value.deals) {
+        if (!topicMetaMap.has(d.id)) {
+          topicMetaMap.set(d.id, d);
+        }
+      }
+    }
+  }
+
+  interface RankedDeal {
+    deal: DealItem;
+    tier: number; // 3 = exact phrase in title, 2 = all terms in title, 1 = exact phrase in post, 0 = all terms in post
+    needsHydration: boolean;
+  }
+
+  const verified = new Map<number, RankedDeal>();
+
+  // 1. Verified title matches (from sf=titleonly pages 1–2)
+  for (const r of [titleP1, titleP2]) {
+    if (r.status !== "fulfilled") continue;
+    for (const d of r.value.deals) {
+      if (hideSticky && d.isSticky) continue;
+      const header = `${d.dealer} ${d.title}`;
+      if (!textMatchesAllTerms(header, query)) continue;
+      const tier = textMatchesPhrase(header, query) ? 3 : 2;
+      const existing = verified.get(d.id);
+      if (!existing || tier > existing.tier) {
+        verified.set(d.id, { deal: d, tier, needsHydration: false });
+      }
+    }
+  }
+
+  // 2. Verified post matches (from sr=posts pages 1–4)
+  for (const r of [postsP1, postsP2, postsP3, postsP4]) {
+    if (r.status !== "fulfilled") continue;
+    for (const hit of r.value) {
+      if (!textMatchesAllTerms(hit.haystack, query)) continue;
+      const tier = textMatchesPhrase(hit.haystack, query) ? 1 : 0;
+      const existing = verified.get(hit.topicId);
+      if (existing) {
+        if (tier > existing.tier) existing.tier = tier;
+        continue;
+      }
+
+      const meta = topicMetaMap.get(hit.topicId);
+      if (meta) {
+        if (hideSticky && meta.isSticky) continue;
+        verified.set(hit.topicId, { deal: meta, tier, needsHydration: false });
+      } else {
+        verified.set(hit.topicId, {
+          tier,
+          needsHydration: true,
+          deal: {
+            id: hit.topicId,
+            title: hit.title,
+            dealer: hit.dealer,
+            price: "",
+            originalPrice: "",
+            saleInfo: "",
+            savings: "",
+            categoryId: null,
+            categoryName: "Hot Deal",
+            score: 0,
+            votesUp: 0,
+            votesDown: 0,
+            totalReplies: 0,
+            totalViews: 0,
+            postTime: hit.postTime,
+            lastPostTime: hit.postTime,
+            image: null,
+            coverImage: null,
+            webUrl: hit.webUrl,
+            dealUrl: null,
+            isSticky: false,
+            expiresAt: null,
+          },
+        });
+      }
+    }
+  }
+
+  // Hydrate missing score/replies for the small handful of post-only topics not in page 1 meta
+  const toHydrate = [...verified.values()]
+    .filter((v) => v.needsHydration)
+    .slice(0, 8);
+  if (toHydrate.length > 0) {
+    const hydrated = await Promise.allSettled(
+      toHydrate.map((v) => fetchTopicDetail(v.deal.id))
+    );
+    hydrated.forEach((res, idx) => {
+      if (res.status === "fulfilled" && res.value) {
+        const entry = toHydrate[idx];
+        entry.deal = {
+          ...res.value,
+          dealer: res.value.dealer || entry.deal.dealer,
+        };
+      }
+    });
+  }
+
+  let list = [...verified.values()];
+  if (hideSticky) {
+    list = list.filter((v) => !v.deal.isSticky);
+  }
+
+  if (sort === "newest") {
+    // Keep exact-phrase title matches first, then all-terms title matches,
+    // then verified reply matches — newest first within each tier.
+    list.sort((a, b) => {
+      if (b.tier !== a.tier) return b.tier - a.tier;
+      return (
+        new Date(b.deal.postTime).getTime() - new Date(a.deal.postTime).getTime()
+      );
+    });
+    return list.map((v) => v.deal);
+  }
+
+  const deals = list.map((v) => v.deal);
+  sortDeals(deals, sort);
+  return deals;
 }
 
 interface SearchPostCandidate {
@@ -993,31 +1266,36 @@ export async function getHotDeals(options: {
     const canUseServerSearch = terms.some((t) => t.length >= 3);
 
     if (canUseServerSearch) {
-      if (sort === "newest") {
-        const res = await fetchRfdWebSearchTopics(query, page, forumId);
+      if (terms.length >= 2) {
+        // Multi-word queries (e.g. "iPhone 17", "iPhone 17 pro", "LG OLED", "AirPods Pro"):
+        // RFD's sr=topics silently drops <=2 char words and matches words scattered across
+        // different replies. Use verified title + post search so every returned deal is real.
+        const verifiedDeals = await searchVerifiedMultiWordDeals(
+          query,
+          forumId,
+          hideSticky,
+          sort
+        );
+        totalResults = verifiedDeals.length;
+        const pageSize = 25;
+        totalPages = Math.max(1, Math.ceil(verifiedDeals.length / pageSize));
+        const start = (page - 1) * pageSize;
+        hasMore = start + pageSize < verifiedDeals.length;
+        deals = verifiedDeals.slice(start, start + pageSize);
+      } else if (sort === "newest") {
+        const res = await fetchRfdWebSearchTopics(query, page, forumId, "all");
         deals = res.deals;
         if (hideSticky) {
           deals = deals.filter((d) => !d.isSticky);
-        }
-        // On page 1 of multi-word searches, bubble exact-phrase and full-title matches
-        // to the top so actual deal threads appear before tangentially related reply matches.
-        if (page === 1 && terms.length > 1 && deals.length > 1) {
-          const rankDeal = (d: DealItem): number => {
-            const header = `${d.dealer} ${d.title}`;
-            if (textMatchesPhrase(header, query)) return 2;
-            if (textMatchesAllTerms(header, query)) return 1;
-            return 0;
-          };
-          deals.sort((a, b) => rankDeal(b) - rankDeal(a));
         }
         totalResults = res.totalResults;
         totalPages = res.totalPages;
         hasMore = totalPages > 0 ? page < totalPages : false;
       } else {
         // RFD's search.php orders by latest activity; fetch up to 3 pages
-        // (up to 132 exact AND-matched threads) in parallel to rank by Hot / Votes / Replies.
+        // (up to 132 matching threads) in parallel to rank by Hot / Votes / Replies.
         const results = await Promise.allSettled(
-          [1, 2, 3].map((p) => fetchRfdWebSearchTopics(query, p, forumId))
+          [1, 2, 3].map((p) => fetchRfdWebSearchTopics(query, p, forumId, "all"))
         );
 
         const seen = new Set<number>();
