@@ -13,6 +13,7 @@ import {
   loadThreadProgress,
   loadWatchKeywords,
   matchWatchKeyword,
+  parseWatchKeywordInput,
   saveMinScore,
   saveReadIds,
   saveSavedDeals,
@@ -45,6 +46,7 @@ import {
   Bookmark,
   Sparkles,
   Loader2,
+  Plus,
 } from "lucide-react";
 
 const SORT_LABELS: Record<SortOption, string> = {
@@ -72,6 +74,7 @@ const FONT_SIZE_LABELS: Array<{ id: FontSizeOption; label: string }> = [
 ];
 
 const PULL_THRESHOLD_PX = 56;
+const EMPTY_KEYWORDS: string[] = [];
 
 export default function HotDealsPage() {
   const [deals, setDeals] = useState<DealItem[]>([]);
@@ -109,6 +112,7 @@ export default function HotDealsPage() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  const fetchRequestIdRef = useRef(0);
   const selectedDealRef = useRef<DealItem | null>(null);
   selectedDealRef.current = selectedDeal;
   const lastViewedDealRef = useRef<DealItem | null>(null);
@@ -257,13 +261,20 @@ export default function HotDealsPage() {
   }
 
   function handleAddWatchKeyword(raw: string) {
-    const trimmed = raw.trim();
-    if (!trimmed) return;
+    const parsed = parseWatchKeywordInput(raw);
+    if (parsed.length === 0) return;
     setWatchKeywords((prev) => {
-      if (prev.some((k) => k.toLowerCase() === trimmed.toLowerCase())) {
-        return prev;
+      const existing = new Set(prev.map((k) => k.toLowerCase()));
+      const additions: string[] = [];
+      for (const kw of parsed) {
+        const lower = kw.toLowerCase();
+        if (!existing.has(lower)) {
+          existing.add(lower);
+          additions.push(kw);
+        }
       }
-      const next = [...prev, trimmed];
+      if (additions.length === 0) return prev;
+      const next = [...prev, ...additions];
       saveWatchKeywords(next);
       return next;
     });
@@ -318,18 +329,43 @@ export default function HotDealsPage() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+  const isWatchlistFeed = feedMode === "watchlist";
+  const activeWatchKeywords = useMemo(
+    () => (isWatchlistFeed ? watchKeywords : EMPTY_KEYWORDS),
+    [isWatchlistFeed, watchKeywords]
+  );
+
   const fetchDeals = useCallback(
     async (
       targetPage: number,
       mode: "initial" | "refresh" | "more",
       bypassCache = false
     ) => {
+      if (isWatchlistFeed && activeWatchKeywords.length === 0) {
+        fetchRequestIdRef.current++;
+        setDeals([]);
+        setPage(1);
+        setHasMore(false);
+        setTotalResults(0);
+        setError(null);
+        setLoading(false);
+        setLoadingMore(false);
+        setRefreshing(false);
+        return;
+      }
+
+      const reqId =
+        mode === "more"
+          ? fetchRequestIdRef.current
+          : ++fetchRequestIdRef.current;
+
       const queryParams: DealsQueryParams = {
         page: targetPage,
         sort,
-        categoryId,
+        categoryId: isWatchlistFeed ? 0 : categoryId,
         hideSticky,
         query: debouncedQuery,
+        keywords: isWatchlistFeed ? activeWatchKeywords : undefined,
       };
 
       const applyDeals = (
@@ -353,7 +389,11 @@ export default function HotDealsPage() {
         setTotalResults(
           typeof nextTotalResults === "number" ? nextTotalResults : null
         );
-        if (nextHasMore && !queryParams.query) {
+        if (
+          nextHasMore &&
+          !queryParams.query &&
+          !queryParams.keywords?.length
+        ) {
           prefetchDeals({ ...queryParams, page: nextPage + 1 });
         }
       };
@@ -384,23 +424,35 @@ export default function HotDealsPage() {
 
       try {
         const data = await fetchDealsCached(queryParams, { bypassCache });
+        if (reqId !== fetchRequestIdRef.current) return;
         applyDeals(data.deals, data.page, data.hasMore, data.totalResults);
       } catch (err) {
+        if (reqId !== fetchRequestIdRef.current) return;
         if (mode !== "more") {
           setError(err instanceof Error ? err.message : "Failed to load deals");
         }
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
-        setRefreshing(false);
+        if (reqId === fetchRequestIdRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+          setRefreshing(false);
+        }
       }
     },
-    [sort, categoryId, hideSticky, debouncedQuery]
+    [
+      sort,
+      categoryId,
+      hideSticky,
+      debouncedQuery,
+      isWatchlistFeed,
+      activeWatchKeywords,
+    ]
   );
 
   useEffect(() => {
+    if (feedMode === "saved") return;
     fetchDeals(1, "initial");
-  }, [fetchDeals]);
+  }, [fetchDeals, feedMode]);
 
   // Continuous infinite scroll for the main feed (threads remain paged)
   useEffect(() => {
@@ -687,12 +739,24 @@ export default function HotDealsPage() {
                   <h1 className="text-[19px] font-medium tracking-tight leading-tight truncate">
                     {headerTitle}
                   </h1>
-                  {(categoryId !== 0 || sort !== "newest") &&
+                  {((categoryId !== 0 &&
+                    feedMode === "all" &&
+                    !debouncedQuery) ||
+                    sort !== "newest") &&
                     feedMode !== "saved" && (
                       <p className="text-[11px] text-white/80 leading-tight truncate">
                         {sort !== "newest" ? SORT_LABELS[sort] : ""}
-                        {sort !== "newest" && categoryId !== 0 ? " · " : ""}
-                        {categoryId !== 0 ? activeCategoryName : ""}
+                        {sort !== "newest" &&
+                        categoryId !== 0 &&
+                        feedMode === "all" &&
+                        !debouncedQuery
+                          ? " · "
+                          : ""}
+                        {categoryId !== 0 &&
+                        feedMode === "all" &&
+                        !debouncedQuery
+                          ? activeCategoryName
+                          : ""}
                       </p>
                     )}
                 </div>
@@ -842,7 +906,40 @@ export default function HotDealsPage() {
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300"
               >
                 {feedMode === "saved" ? "Saved Deals" : "Watchlist"}
+                {feedMode === "watchlist" &&
+                  watchKeywords.length > 0 &&
+                  totalResults !== null &&
+                  !loading && (
+                    <span className="opacity-75 tabular-nums">
+                      · {totalResults.toLocaleString()}{" "}
+                      {totalResults === 1 ? "match" : "matches"}
+                    </span>
+                  )}
                 <X className="w-3 h-3" />
+              </button>
+            )}
+            {feedMode === "watchlist" &&
+              watchKeywords.map((kw) => (
+                <button
+                  key={kw}
+                  type="button"
+                  onClick={() => handleRemoveWatchKeyword(kw)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20"
+                  aria-label={`Remove keyword ${kw}`}
+                >
+                  <Sparkles className="w-2.5 h-2.5" />
+                  {kw}
+                  <X className="w-3 h-3" />
+                </button>
+              ))}
+            {feedMode === "watchlist" && (
+              <button
+                type="button"
+                onClick={() => setFilterSheetOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300"
+              >
+                <Plus className="w-3 h-3" />
+                Keywords
               </button>
             )}
             {minScore !== null && (
@@ -865,7 +962,7 @@ export default function HotDealsPage() {
                 <X className="w-3 h-3" />
               </button>
             )}
-            {categoryId !== 0 && feedMode !== "saved" && !debouncedQuery && (
+            {categoryId !== 0 && feedMode === "all" && !debouncedQuery && (
               <button
                 type="button"
                 onClick={() => setCategoryId(0)}
@@ -1006,15 +1103,54 @@ export default function HotDealsPage() {
                   Add Watch Keywords
                 </button>
               </>
+            ) : feedMode === "watchlist" ? (
+              <>
+                <p className="text-sm font-medium mb-1">
+                  No deals matched your watchlist keywords.
+                </p>
+                <p className="text-xs mb-4">
+                  Try broader keywords, lowering the minimum score, or checking
+                  back as new deals are posted.
+                </p>
+                <div className="flex items-center justify-center gap-2">
+                  {hasMore && (
+                    <button
+                      type="button"
+                      onClick={() => fetchDeals(page + 1, "more")}
+                      disabled={loadingMore}
+                      className="px-4 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-semibold"
+                    >
+                      {loadingMore ? "Loading..." : "Load more deals"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFilterSheetOpen(true)}
+                    className="px-4 py-2 rounded-lg bg-[#d32f2f] text-white text-xs font-semibold"
+                  >
+                    Edit Keywords
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 <p className="text-sm font-medium mb-1">
                   No matching deals found.
                 </p>
-                <p className="text-xs">
+                <p className="text-xs mb-4">
                   Try clearing your search, lowering the minimum score, or
                   switching back to All Categories.
                 </p>
+                {hasMore && (
+                  <button
+                    type="button"
+                    onClick={() => fetchDeals(page + 1, "more")}
+                    disabled={loadingMore}
+                    className="px-4 py-2 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 text-xs font-semibold"
+                  >
+                    {loadingMore ? "Loading..." : "Load more deals"}
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -1185,7 +1321,11 @@ export default function HotDealsPage() {
                 </span>
                 {watchKeywords.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                    {watchlistMatchCount}
+                    {feedMode === "watchlist" && totalResults !== null
+                      ? totalResults
+                      : watchlistMatchCount > 0
+                      ? watchlistMatchCount
+                      : `${watchKeywords.length} kw`}
                   </span>
                 )}
               </button>
@@ -1201,7 +1341,7 @@ export default function HotDealsPage() {
                     key={opt}
                     type="button"
                     onClick={() => {
-                      setFeedMode("all");
+                      if (feedMode === "saved") setFeedMode("all");
                       setSort(opt);
                       setDrawerOpen(false);
                     }}
@@ -1277,6 +1417,7 @@ export default function HotDealsPage() {
         showThumbnails={showThumbnails}
         minScore={minScore}
         watchKeywords={watchKeywords}
+        isWatchlistMode={feedMode === "watchlist"}
         onSelectSort={setSort}
         onSelectCategory={(id) => {
           setFeedMode("all");
@@ -1287,6 +1428,7 @@ export default function HotDealsPage() {
         onSelectMinScore={handleSelectMinScore}
         onAddWatchKeyword={handleAddWatchKeyword}
         onRemoveWatchKeyword={handleRemoveWatchKeyword}
+        onViewWatchlist={() => setFeedMode("watchlist")}
         onClose={() => setFilterSheetOpen(false)}
       />
 

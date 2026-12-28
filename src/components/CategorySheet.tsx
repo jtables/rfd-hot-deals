@@ -26,6 +26,7 @@ interface CategorySheetProps {
   showThumbnails: boolean;
   minScore: number | null;
   watchKeywords: string[];
+  isWatchlistMode?: boolean;
   onSelectSort: (sort: SortOption) => void;
   onSelectCategory: (id: number) => void;
   onToggleHideSticky: (val: boolean) => void;
@@ -33,6 +34,7 @@ interface CategorySheetProps {
   onSelectMinScore: (val: number | null) => void;
   onAddWatchKeyword: (kw: string) => void;
   onRemoveWatchKeyword: (kw: string) => void;
+  onViewWatchlist?: () => void;
   onClose: () => void;
 }
 
@@ -44,6 +46,7 @@ export function CategorySheet({
   showThumbnails,
   minScore,
   watchKeywords,
+  isWatchlistMode = false,
   onSelectSort,
   onSelectCategory,
   onToggleHideSticky,
@@ -51,6 +54,7 @@ export function CategorySheet({
   onSelectMinScore,
   onAddWatchKeyword,
   onRemoveWatchKeyword,
+  onViewWatchlist,
   onClose,
 }: CategorySheetProps) {
   const [kwInput, setKwInput] = useState("");
@@ -153,11 +157,32 @@ export function CategorySheet({
 
           {/* Keyword Watchlist */}
           <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800">
-            <div className="flex items-center gap-1.5 mb-2">
-              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
-                Keyword Watchlist
-              </p>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                  Keyword Watchlist
+                </p>
+              </div>
+              {onViewWatchlist &&
+                !isWatchlistMode &&
+                (watchKeywords.length > 0 || kwInput.trim().length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = kwInput.trim();
+                      if (trimmed) {
+                        onAddWatchKeyword(trimmed);
+                        setKwInput("");
+                      }
+                      onViewWatchlist();
+                      onClose();
+                    }}
+                    className="text-xs font-semibold text-[#d32f2f] dark:text-red-400 active:opacity-75"
+                  >
+                    View Watchlist →
+                  </button>
+                )}
             </div>
             <form onSubmit={handleAddKeyword} className="flex gap-2">
               <input
@@ -165,7 +190,7 @@ export function CategorySheet({
                 value={kwInput}
                 onChange={(e) => setKwInput(e.target.value)}
                 placeholder="e.g. Costco, OLED, Aeroplan..."
-                className="flex-1 h-9 px-3 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 text-xs focus:outline-none focus:ring-2 focus:ring-[#d32f2f]"
+                className="flex-1 h-9 px-3 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 text-sm sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#d32f2f]"
               />
               <button
                 type="submit"

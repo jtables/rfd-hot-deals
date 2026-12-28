@@ -1,4 +1,4 @@
-import { DealItem } from "@/lib/rfd";
+import { DealItem, textMatchesAllTerms } from "@/lib/rfd";
 
 export const READ_STORAGE_KEY = "rfd_read_deal_ids";
 export const THEME_STORAGE_KEY = "rfd_theme";
@@ -68,15 +68,33 @@ export function saveSavedDeals(deals: DealItem[]): void {
   }
 }
 
+export function parseWatchKeywordInput(raw: string): string[] {
+  return raw
+    .split(/,(?!\d)/)
+    .map((k) => k.trim())
+    .filter((k) => k.length > 0);
+}
+
 export function loadWatchKeywords(): string[] {
   try {
     const list = safeParse<string[]>(
       localStorage.getItem(WATCH_KEYWORDS_KEY),
       []
     );
-    return Array.isArray(list)
-      ? list.filter((k) => typeof k === "string" && k.trim().length > 0)
-      : [];
+    if (!Array.isArray(list)) return [];
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const item of list) {
+      if (typeof item !== "string") continue;
+      for (const kw of parseWatchKeywordInput(item)) {
+        const lower = kw.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          normalized.push(kw);
+        }
+      }
+    }
+    return normalized;
   } catch {
     return [];
   }
@@ -164,10 +182,11 @@ export function matchWatchKeyword(
   keywords: string[]
 ): string | null {
   if (keywords.length === 0) return null;
-  const haystack = `${deal.title} ${deal.dealer} ${deal.categoryName} ${deal.saleInfo}`.toLowerCase();
+  const haystack = `${deal.dealer} ${deal.title} ${deal.categoryName} ${deal.saleInfo} ${deal.price}`;
   for (const kw of keywords) {
-    const normalized = kw.trim().toLowerCase();
-    if (normalized && haystack.includes(normalized)) {
+    const trimmed = kw.trim();
+    if (!trimmed) continue;
+    if (textMatchesAllTerms(haystack, trimmed)) {
       return kw;
     }
   }

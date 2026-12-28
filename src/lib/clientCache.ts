@@ -20,10 +20,19 @@ export interface DealsQueryParams {
   forumId?: number;
   hideSticky: boolean;
   query: string;
+  keywords?: string[];
 }
 
 export function buildDealsCacheKey(p: DealsQueryParams): string {
-  return `${p.forumId ?? 9}|${p.page}|${p.sort}|${p.categoryId}|${p.hideSticky}|${p.query}`;
+  const kwKey =
+    p.keywords && p.keywords.length > 0
+      ? p.keywords
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean)
+          .sort()
+          .join("\u0000")
+      : "";
+  return `${p.forumId ?? 9}|${p.page}|${p.sort}|${p.categoryId}|${p.hideSticky}|${p.query}|${kwKey}`;
 }
 
 export function getCachedDeals(p: DealsQueryParams): DealsResponse | null {
@@ -63,6 +72,14 @@ export async function fetchDealsCached(
   }
   if (p.query) {
     params.set("q", p.query);
+  }
+  if (p.keywords && p.keywords.length > 0) {
+    for (const kw of p.keywords) {
+      const trimmed = kw.trim();
+      if (trimmed) {
+        params.append("kw", trimmed);
+      }
+    }
   }
 
   const promise = fetch(`/api/deals?${params.toString()}`)

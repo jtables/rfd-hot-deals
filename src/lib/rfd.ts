@@ -420,17 +420,20 @@ function isShortOrNumericToken(token: string): boolean {
  * Uses alphanumeric boundary matching for short (<=2 char) or purely numeric tokens
  * (e.g. "17", "lg", "tv") and avoids matching prices like "$17" unless the user typed "$17".
  */
-function textMatchesAllTerms(plainText: string, query: string): boolean {
+export function textMatchesAllTerms(plainText: string, query: string): boolean {
   const lower = plainText.toLowerCase();
   const tokens = extractQueryTokenObjects(query);
-  if (tokens.length === 0) return true;
+  if (tokens.length === 0) {
+    const trimmed = query.trim().toLowerCase();
+    return trimmed.length === 0 ? true : lower.includes(trimmed);
+  }
   return tokens.every(({ clean, hadDollar }) => {
     if (/^\d+$/.test(clean)) {
-      const prefix = hadDollar ? "(?<![a-z0-9])" : "(?<![a-z0-9$])";
-      return new RegExp(`${prefix}${escapeRegExp(clean)}(?![a-z0-9])`, "i").test(lower);
+      const prefix = hadDollar ? "(?:^|[^a-z0-9])" : "(?:^|[^a-z0-9$])";
+      return new RegExp(`${prefix}${escapeRegExp(clean)}(?=$|[^a-z0-9])`, "i").test(lower);
     }
     if (clean.length <= 2) {
-      return new RegExp(`(?<![a-z0-9])${escapeRegExp(clean)}(?![a-z0-9])`, "i").test(lower);
+      return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(clean)}(?=$|[^a-z0-9])`, "i").test(lower);
     }
     return lower.includes(clean);
   });
@@ -1239,12 +1242,177 @@ function sortDeals(deals: DealItem[], sort: SortOption): void {
   }
 }
 
+const MAX_WATCHLIST_KEYWORDS = 10;
+
+async function getWatchlistDeals(options: {
+  keywords: string[];
+  page: number;
+  sort: SortOption;
+  forumId: number;
+  hideSticky: boolean;
+  query: string;
+}): Promise<{
+  deals: DealItem[];
+  totalPages: number;
+  totalResults: number;
+  hasMore: boolean;
+}> {
+  const seenKw = new Set<string>();
+  const keywords: string[] = [];
+  for (const raw of options.keywords) {
+    const trimmed = raw.trim();
+    const norm = trimmed.toLowerCase();
+    if (!trimmed || seenKw.has(norm)) continue;
+    seenKw.add(norm);
+    keywords.push(trimmed);
+    if (keywords.length >= MAX_WATCHLIST_KEYWORDS) break;
+  }
+
+  if (keywords.length === 0) {
+    return { deals: [], totalPages: 1, totalResults: 0, hasMore: false };
+  }
+
+  const searchableKeywords: string[] = [];
+  let hasShortOnly = false;
+  for (const kw of keywords) {
+    const terms = extractQueryTerms(kw);
+    if (terms.some((t) => t.length >= 3)) {
+      searchableKeywords.push(kw);
+    } else {
+      hasShortOnly = true;
+    }
+  }
+
+  const recentPages = hasShortOnly ? [1, 2, 3, 4] : [1, 2];
+
+  const [recentResults, searchResults] = await Promise.all([
+    Promise.allSettled(
+      recentPages.map((p) => fetchRfdPage(p, 30, 0, options.forumId))
+    ),
+    Promise.allSettled(
+      searchableKeywords.map((kw) =>
+        fetchRfdWebSearchTopics(kw, 1, options.forumId, "titleonly")
+      )
+    ),
+  ]);
+
+  // Build map of recent API deals (richer metadata + catches brand-new posts before search index updates)
+  const recentMetaMap = new Map<number, DealItem>();
+  for (const r of recentResults) {
+    if (r.status === "fulfilled" && r.value.topics) {
+      for (const rawTopic of r.value.topics) {
+        if (!recentMetaMap.has(rawTopic.topic_id)) {
+          recentMetaMap.set(rawTopic.topic_id, normalizeTopic(rawTopic));
+        }
+      }
+    }
+  }
+
+  const matchedMap = new Map<number, DealItem>();
+
+  // 1. Check recent API deals against all keywords (handles short-only keywords and brand-new deals)
+  for (const deal of recentMetaMap.values()) {
+    if (options.hideSticky && deal.isSticky) continue;
+    const haystack = `${deal.dealer} ${deal.title} ${deal.categoryName} ${deal.saleInfo} ${deal.price}`;
+    if (keywords.some((kw) => textMatchesAllTerms(haystack, kw))) {
+      matchedMap.set(deal.id, deal);
+    }
+  }
+
+  // 2. Merge strictly verified title-search results for each searchable keyword
+  const deepRetryKeywords: string[] = [];
+  searchResults.forEach((res, idx) => {
+    if (res.status !== "fulfilled") return;
+    const kw = searchableKeywords[idx];
+    let verifiedCount = 0;
+
+    for (const d of res.value.deals) {
+      if (options.hideSticky && d.isSticky) continue;
+      const header = `${d.dealer} ${d.title}`;
+      if (!textMatchesAllTerms(header, kw)) continue;
+      verifiedCount++;
+
+      const rich = recentMetaMap.get(d.id);
+      if (rich) {
+        if (!(options.hideSticky && rich.isSticky)) {
+          matchedMap.set(rich.id, rich);
+        }
+      } else if (!matchedMap.has(d.id)) {
+        matchedMap.set(d.id, d);
+      }
+    }
+
+    // If a keyword contains a short/numeric token (e.g. "LG OLED", "iPhone 17") and page 1
+    // yielded few verified matches despite more pages existing, check page 2 as well.
+    if (
+      verifiedCount < 5 &&
+      res.value.totalPages > 1 &&
+      extractQueryTerms(kw).some(isShortOrNumericToken) &&
+      deepRetryKeywords.length < 3
+    ) {
+      deepRetryKeywords.push(kw);
+    }
+  });
+
+  if (deepRetryKeywords.length > 0) {
+    const page2Results = await Promise.allSettled(
+      deepRetryKeywords.map((kw) =>
+        fetchRfdWebSearchTopics(kw, 2, options.forumId, "titleonly")
+      )
+    );
+    page2Results.forEach((res, idx) => {
+      if (res.status !== "fulfilled") return;
+      const kw = deepRetryKeywords[idx];
+      for (const d of res.value.deals) {
+        if (options.hideSticky && d.isSticky) continue;
+        const header = `${d.dealer} ${d.title}`;
+        if (!textMatchesAllTerms(header, kw)) continue;
+        const rich = recentMetaMap.get(d.id);
+        if (rich) {
+          if (!(options.hideSticky && rich.isSticky)) {
+            matchedMap.set(rich.id, rich);
+          }
+        } else if (!matchedMap.has(d.id)) {
+          matchedMap.set(d.id, d);
+        }
+      }
+    });
+  }
+
+  let allDeals = [...matchedMap.values()];
+
+  if (options.query) {
+    allDeals = allDeals.filter((d) =>
+      textMatchesAllTerms(
+        `${d.dealer} ${d.title} ${d.categoryName} ${d.saleInfo} ${d.price}`,
+        options.query
+      )
+    );
+  }
+
+  sortDeals(allDeals, options.sort);
+
+  const totalResults = allDeals.length;
+  const pageSize = 25;
+  const totalPages = Math.max(1, Math.ceil(totalResults / pageSize));
+  const start = (options.page - 1) * pageSize;
+  const hasMore = start + pageSize < totalResults;
+
+  return {
+    deals: allDeals.slice(start, start + pageSize),
+    totalPages,
+    totalResults,
+    hasMore,
+  };
+}
+
 export async function getHotDeals(options: {
   page?: number;
   sort?: SortOption;
   categoryId?: number;
   forumId?: number;
   query?: string;
+  keywords?: string[];
   hideSticky?: boolean;
 }): Promise<DealsResponse> {
   const page = Math.max(1, options.page || 1);
@@ -1252,6 +1420,7 @@ export async function getHotDeals(options: {
   const categoryId = options.categoryId || 0;
   const forumId = options.forumId && options.forumId > 0 ? options.forumId : 9;
   const query = (options.query || "").trim();
+  const keywords = (options.keywords || []).map((k) => k.trim()).filter(Boolean);
   const hideSticky = options.hideSticky ?? true;
 
   let deals: DealItem[] = [];
@@ -1259,7 +1428,20 @@ export async function getHotDeals(options: {
   let totalPages: number | null = null;
   let totalResults: number | null = null;
 
-  if (query.length > 0) {
+  if (keywords.length > 0) {
+    const watchlistRes = await getWatchlistDeals({
+      keywords,
+      page,
+      sort,
+      forumId,
+      hideSticky,
+      query,
+    });
+    deals = watchlistRes.deals;
+    totalPages = watchlistRes.totalPages;
+    totalResults = watchlistRes.totalResults;
+    hasMore = watchlistRes.hasMore;
+  } else if (query.length > 0) {
     // RFD's search engine ignores queries whose words are all < 3 chars (e.g. "TV", "LG").
     // Fall back to filtering recent pages only when no token has >= 3 characters.
     const terms = extractQueryTerms(query);

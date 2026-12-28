@@ -12,6 +12,10 @@ export async function GET(request: NextRequest) {
     const categoryId = Number(searchParams.get("category") || "0") || 0;
     const forumId = Number(searchParams.get("forumId") || "9") || 9;
     const query = searchParams.get("q") || "";
+    const keywords = searchParams
+      .getAll("kw")
+      .map((k) => k.trim())
+      .filter(Boolean);
     const hideSticky = searchParams.get("hideSticky") !== "false";
 
     const data = await getHotDeals({
@@ -20,11 +24,14 @@ export async function GET(request: NextRequest) {
       categoryId,
       forumId,
       query,
+      keywords,
       hideSticky,
     });
 
     const cacheControl = query.trim()
       ? "public, s-maxage=300, stale-while-revalidate=600"
+      : keywords.length > 0
+      ? "public, s-maxage=180, stale-while-revalidate=600"
       : "public, s-maxage=60, stale-while-revalidate=180";
 
     return NextResponse.json(data, {
